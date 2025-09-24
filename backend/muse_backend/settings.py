@@ -41,6 +41,7 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'api',
     'rest_framework',
+    'corsheaders',
 ]
 
 MIDDLEWARE = [
@@ -51,6 +52,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'corsheaders.middleware.CorsMiddleware',
 ]
 
 ROOT_URLCONF = 'muse_backend.urls'
@@ -132,3 +134,4 @@ MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
 
 # onset-and-frames
 sys.path.append(os.path.join(BASE_DIR, "onsets-and-frames"))
+CORS_ALLOW_ALL_ORIGINS = True

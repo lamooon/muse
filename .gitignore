@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+
+# Environments
+.venv/
+env/
+venv/
+ENV/
+*.env
+
+# Django
+*.log
+*.pot
+*.pyc
+db.sqlite3
+media/
+staticfiles/
+*.migrations/
+
+# Jupyter / VSCode
+.ipynb_checkpoints/
+.vscode/
+*.swp
+
+# Mac / Linux
+.DS_Store
+*.pid
+
+# Output artifacts
+/media/outputs/
+
+
+.idea

@@ -1,0 +1,8 @@
+Django>=4.2
+djangorestframework>=3.14
+torch>=2.0
+torchaudio
+demucs>=4.0.0
+music21
+pretty_midi
+-e ./onsets-and-frames

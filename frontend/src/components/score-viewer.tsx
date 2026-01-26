@@ -1,124 +1,134 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { FileText, Download, ZoomIn, ZoomOut, RotateCcw, Play, Pause } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-
-import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
-import * as Tone from "tone";
-import Soundfont from "soundfont-player";
+import { Button } from "@/components/ui/button";
+import { Music, ZoomIn, ZoomOut, RotateCcw, Download, FileText, PlayCircle } from "lucide-react";
+import ScorePlayer from "./score-player";
 
 interface ScoreViewerProps {
-  musicXmlUrl?: string;
+  pdfUrl?: string; // made optional
+  xmlUrl?: string;
+  audioUrl?: string;
   midiUrl?: string;
+  stemName: string;
 }
 
-export default function ScoreViewer({ musicXmlUrl, midiUrl }: ScoreViewerProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const osmdRef = useRef<OpenSheetMusicDisplay | null>(null);
-
+export default function ScoreViewer({ pdfUrl, xmlUrl, audioUrl, midiUrl, stemName }: ScoreViewerProps) {
   const [zoom, setZoom] = useState(100);
-  const [ready, setReady] = useState(false);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const audioCtxRef = useRef<AudioContext | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<"player" | "pdf">(xmlUrl ? "player" : "pdf"); // Default to player if XML exists
 
-  useEffect(() => {
-    if (!musicXmlUrl || !containerRef.current) return;
+  const handleZoomIn = () => setZoom((prev) => Math.min(prev + 25, 200));
+  const handleZoomOut = () => setZoom((prev) => Math.max(prev - 25, 50));
+  const handleResetZoom = () => setZoom(100);
 
-    async function load() {
-      const osmd = new OpenSheetMusicDisplay(containerRef.current as HTMLElement, {
-        autoResize: true,
-        backend: "svg",
-      });
-      const xml = await fetch(musicXmlUrl as string).then((r) => r.text());
-      await osmd.load(xml);
-      await osmd.render();
-      osmd.cursor.show();
-      osmdRef.current = osmd;
-      setReady(true);
+  const handleDownload = () => {
+    if (pdfUrl) {
+      window.open(pdfUrl, "_blank");
     }
-
-    load();
-  }, [musicXmlUrl]);
-
-  async function togglePlay() {
-    if (!midiUrl || !osmdRef.current) return;
-    if (!audioCtxRef.current) audioCtxRef.current = new AudioContext();
-
-    if (isPlaying) {
-      Tone.Transport.stop();
-      setIsPlaying(false);
-      return;
-    }
-
-    osmdRef.current.cursor.reset();
-
-    const midiArrayBuffer = await fetch(midiUrl as string).then((r) => r.arrayBuffer());
-    const { Midi } = await import("@tonejs/midi");
-    const midi = new Midi(midiArrayBuffer);
-
-    const synth = await Soundfont.instrument(audioCtxRef.current, "acoustic_grand_piano");
-
-    Tone.Transport.cancel();
-    midi.tracks.forEach((track) => {
-      track.notes.forEach((note) => {
-        Tone.Transport.schedule(() => {
-          synth.play(note.name, audioCtxRef.current!.currentTime, { duration: note.duration });
-          osmdRef.current?.cursor.next();
-        }, note.time);
-      });
-    });
-
-    Tone.Transport.start();
-    setIsPlaying(true);
-  }
+  };
 
   return (
     <Card className="h-full flex flex-col">
-      <CardHeader className="flex items-center justify-between">
-        <CardTitle className="flex items-center gap-2">
-          <FileText className="w-5 h-5" />
-          Music Score
-        </CardTitle>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => setZoom(Math.max(50, zoom - 25))}>
-            <ZoomOut className="w-4 h-4" />
-          </Button>
-          <span className="text-sm font-medium min-w-[3rem] text-center">{zoom}%</span>
-          <Button variant="outline" size="sm" onClick={() => setZoom(Math.min(200, zoom + 25))}>
-            <ZoomIn className="w-4 h-4" />
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => setZoom(100)}>
-            <RotateCcw className="w-4 h-4" />
-          </Button>
-          {musicXmlUrl && (
-            <a href={musicXmlUrl} target="_blank" rel="noopener noreferrer">
-              <Button variant="outline" size="sm">
-                <Download className="w-4 h-4" />
+      <CardHeader className="pb-3 border-b bg-gray-50/50">
+        <div className="flex items-center justify-between">
+          <CardTitle className="flex items-center gap-2 text-lg">
+            <Music className="h-5 w-5" />
+            {stemName} Score
+          </CardTitle>
+
+          <div className="flex items-center gap-2">
+            {/* View Mode Toggle */}
+            <div className="flex bg-muted rounded-lg p-1 mr-2">
+              <Button
+                variant={viewMode === "player" ? "secondary" : "ghost"}
+                size="sm"
+                className="h-7 px-2 text-xs"
+                onClick={() => setViewMode("player")}
+                disabled={!xmlUrl}
+              >
+                <PlayCircle className="h-3 w-3 mr-1" /> Player
               </Button>
-            </a>
-          )}
+              <Button
+                variant={viewMode === "pdf" ? "secondary" : "ghost"}
+                size="sm"
+                className="h-7 px-2 text-xs"
+                onClick={() => setViewMode("pdf")}
+                disabled={!pdfUrl}
+              >
+                <FileText className="h-3 w-3 mr-1" /> PDF
+              </Button>
+            </div>
+
+            {viewMode === "pdf" && (
+              <div className="flex items-center gap-1 rounded-md border p-1 bg-white">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7"
+                  onClick={handleZoomOut}
+                >
+                  <ZoomOut className="h-4 w-4" />
+                </Button>
+                <span className="w-12 text-center text-sm">{zoom}%</span>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7"
+                  onClick={handleZoomIn}
+                >
+                  <ZoomIn className="h-4 w-4" />
+                </Button>
+              </div>
+            )}
+
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8"
+              onClick={handleDownload}
+              disabled={!pdfUrl}
+              title="Download PDF"
+            >
+              <Download className="h-4 w-4" />
+            </Button>
+          </div>
         </div>
       </CardHeader>
 
-      <CardContent className="flex-1 flex flex-col items-center justify-center">
-        {!ready ? (
-          <p className="text-muted-foreground">Loading score...</p>
-        ) : (
-          <>
-            <div
-              ref={containerRef}
-              className="w-full h-full overflow-auto border rounded bg-white"
-              style={{ transform: `scale(${zoom / 100})`, transformOrigin: "top center" }}
+      <CardContent className="flex-1 p-0 overflow-hidden">
+        {viewMode === "player" && xmlUrl ? (
+          <div className="h-full overflow-hidden p-4">
+            <ScorePlayer
+              xmlUrl={xmlUrl}
+              audioUrl={audioUrl}
+              midiUrl={midiUrl}
+              stemName={stemName}
             />
-            {midiUrl && (
-              <Button className="mt-4" onClick={togglePlay}>
-                {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                {isPlaying ? "Pause" : "Play"}
-              </Button>
+          </div>
+        ) : (
+          // PDF VIEW
+          <div
+            className="relative h-full overflow-auto bg-gray-50 p-4"
+          >
+            {error ? (
+              <div className="flex h-full items-center justify-center">
+                <p className="text-red-500">{error}</p>
+              </div>
+            ) : pdfUrl ? (
+              <iframe
+                src={`${pdfUrl}#zoom=${zoom}`}
+                className="h-full w-full rounded shadow-sm border"
+                style={{ transformOrigin: "top left" }}
+                onError={() => setError("Failed to load PDF")}
+              />
+            ) : (
+              <div className="flex h-full items-center justify-center text-muted-foreground">
+                <p>No score available. Upload and process an audio file to see the score.</p>
+              </div>
             )}
-          </>
+          </div>
         )}
       </CardContent>
     </Card>

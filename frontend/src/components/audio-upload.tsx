@@ -18,34 +18,23 @@ interface UploadedFile {
 
 interface AudioUploadProps {
   onTranscriptionComplete?: (result: TranscriptionResult) => void
+  onFileSelect?: (file: File) => void;
 }
 
-export function AudioUpload({ onTranscriptionComplete }: AudioUploadProps) {
+export function AudioUpload({ onTranscriptionComplete, onFileSelect }: AudioUploadProps) {
   const [uploadedFile, setUploadedFile] = useState<UploadedFile | null>(null)
   const [isDragOver, setIsDragOver] = useState(false)
 
-  // Handle drag & drop
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    setIsDragOver(false)
-    const files = Array.from(e.dataTransfer.files)
-    const audioFile = files.find(
-      (file) =>
-        file.type.startsWith("audio/") ||
-        file.name.toLowerCase().endsWith(".mp3") ||
-        file.name.toLowerCase().endsWith(".wav")
-    )
-
-    if (audioFile) handleFileUpload(audioFile)
-  }, [])
-
   // Handle upload logic
   const handleFileUpload = async (file: File) => {
+    // 1. Notify parent immediately so AudioPlayer can get the blob
+    onFileSelect?.(file);
+
     setUploadedFile({
       file,
       status: "uploading",
       progress: 0,
-    })
+    });
 
     try {
       // Simulate progress bar (frontend‑side only)
@@ -71,7 +60,7 @@ export function AudioUpload({ onTranscriptionComplete }: AudioUploadProps) {
       // Start polling for results
       const pollInterval = setInterval(async () => {
         try {
-          const result = await TranscriptionAPI.pollStatus(job_id)
+          const result = await TranscriptionAPI.pollStatus(job_id, file.name)
           if (result.status === "completed") {
             clearInterval(pollInterval)
             setUploadedFile((prev) =>
@@ -94,15 +83,30 @@ export function AudioUpload({ onTranscriptionComplete }: AudioUploadProps) {
       setUploadedFile((prev) =>
         prev
           ? {
-              ...prev,
-              status: "error",
-              error:
-                error instanceof Error ? error.message : "Transcription failed",
-            }
+            ...prev,
+            status: "error",
+            error:
+              error instanceof Error ? error.message : "Transcription failed",
+          }
           : null
       )
     }
   }
+
+  // Handle drag & drop
+  const handleDrop = useCallback((e: React.DragEvent) => {
+    e.preventDefault()
+    setIsDragOver(false)
+    const files = Array.from(e.dataTransfer.files)
+    const audioFile = files.find(
+      (file) =>
+        file.type.startsWith("audio/") ||
+        file.name.toLowerCase().endsWith(".mp3") ||
+        file.name.toLowerCase().endsWith(".wav")
+    )
+
+    if (audioFile) handleFileUpload(audioFile)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const removeFile = () => {
     setUploadedFile(null)
@@ -111,6 +115,15 @@ export function AudioUpload({ onTranscriptionComplete }: AudioUploadProps) {
   const downloadFiles = async () => {
     if (!uploadedFile?.transcriptionResult) return
     const { transcriptionResult } = uploadedFile
+
+    // Prefer ZIP download
+    if (transcriptionResult.zipUrl) {
+      await TranscriptionAPI.downloadFile(
+        transcriptionResult.zipUrl,
+        "transcription_results.zip"
+      )
+      return
+    }
 
     if (transcriptionResult.pdfUrl) {
       await TranscriptionAPI.downloadFile(
@@ -144,9 +157,8 @@ export function AudioUpload({ onTranscriptionComplete }: AudioUploadProps) {
         {!uploadedFile ? (
           // Upload Dropzone
           <div
-            className={`border-2 border-dashed rounded-lg p-8 text-center transition-colors ${
-              isDragOver ? "border-primary bg-primary/5" : "border-border hover:border-primary/50"
-            }`}
+            className={`border-2 border-dashed rounded-lg p-8 text-center transition-colors ${isDragOver ? "border-primary bg-primary/5" : "border-border hover:border-primary/50"
+              }`}
             onDrop={handleDrop}
             onDragOver={(e) => {
               e.preventDefault()
@@ -231,7 +243,7 @@ export function AudioUpload({ onTranscriptionComplete }: AudioUploadProps) {
                     </p>
                   </div>
                   <Button onClick={downloadFiles} className="w-full">
-                    Download Files (PDF, MIDI, MusicXML)
+                    Download All Results (ZIP)
                   </Button>
                 </div>
               )}

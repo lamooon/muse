@@ -1,96 +1,153 @@
-export interface TranscriptionResult {
-  id: string
-  status: "pending" | "processing" | "completed" | "error"
-  originalFile: string
-  duration?: number
-  midiUrl?: string
-  musicXmlUrl?: string
-  pdfUrl?: string
-  metadata?: {
-    tempo?: number
-    timeSignature?: string
-    key?: string
-    instruments?: string[]
-  }
-  error?: string
+
+export interface StemFiles {
+  pdf?: string;
+  midi?: string;
+  musicxml?: string;
+  audio?: string;
 }
 
-const DJANGO_API =
-  process.env.NEXT_PUBLIC_DJANGO_API_URL || "http://localhost:8000"
+export interface TranscriptionResult {
+  id: string;
+  status: "processing" | "completed" | "error";
+  originalFile: string;
+  stems?: Record<string, StemFiles>;
+  error?: string;
+  // Convenience accessors for "primary" stem (first available)
+  pdfUrl?: string;
+  midiUrl?: string;
+  musicXmlUrl?: string;
+  zipUrl?: string;
+}
 
-export class TranscriptionAPI {
+export const TranscriptionAPI = {
   /**
-   * Upload audio file to Django `/upload/`
+   * Upload audio file to Django backend
    */
-  static async upload(file: File): Promise<{ job_id: string }> {
-    const formData = new FormData()
-    formData.append("file", file)
+  async upload(file: File): Promise<{ job_id: string }> {
+    const formData = new FormData();
+    formData.append("file", file);
 
-    const res = await fetch(`${DJANGO_API}/upload/`, {
+    const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+    const res = await fetch(`${API_URL}/api/upload/`, {
       method: "POST",
       body: formData,
-    })
+    });
 
     if (!res.ok) {
-      let msg = "Upload failed"
+      const errorText = await res.text();
+      let errorMsg = `Upload failed: ${res.status}`;
       try {
-        const err = await res.json()
-        msg = err.error || msg
-      } catch (_) {}
-      throw new Error(msg)
+        const errorJson = JSON.parse(errorText);
+        if (errorJson.error) errorMsg = errorJson.error;
+      } catch {
+        if (errorText) errorMsg = errorText;
+      }
+      throw new Error(errorMsg);
     }
 
-    return res.json()
-  }
+    return await res.json();
+  },
 
   /**
-   * Poll Django `/status/{job_id}/`
-   * Converts Django response → TranscriptionResult
+   * Poll status of transcription job
    */
-  static async pollStatus(jobId: string): Promise<TranscriptionResult> {
-    const res = await fetch(`${DJANGO_API}/status/${jobId}/`)
-    if (!res.ok) throw new Error("Failed to fetch status")
+  async pollStatus(jobId: string, originalFileName: string = "audio"): Promise<TranscriptionResult> {
+    const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
-    const data = await res.json()
+    const res = await fetch(`${API_URL}/api/status/${jobId}/`);
 
-    if (data.status !== "done") {
-      return {
-        id: jobId,
-        status: "pending",
-        originalFile: jobId,
+    if (!res.ok) {
+      if (res.status === 500) {
+        const data = await res.json();
+        return {
+          id: jobId,
+          status: "error",
+          originalFile: originalFileName,
+          error: data.error || "Processing failed",
+        };
+      }
+      throw new Error("Failed to fetch status");
+    }
+
+    const data = await res.json();
+
+    // Transform Django response to our interface
+    // Backend returns { status: "...", summary: { transcriptions: { ... } } }
+    const result: TranscriptionResult = {
+      id: jobId,
+      status: data.status,
+      originalFile: originalFileName,
+      stems: {},
+      zipUrl: `${API_URL}/api/download/${jobId}/${jobId}.zip`,
+    };
+
+    if (data.summary?.transcriptions) {
+      Object.entries(data.summary.transcriptions).forEach(([stemName, info]: [string, any]) => {
+        const stemFiles: StemFiles = {};
+
+        // Construct URLs for available files
+        // Endpoint: /api/download/<job_id>/<filename> (No trailing slash)
+        // Note: Audio files are named "{stem}.wav" in the job directory
+        stemFiles.audio = `${API_URL}/api/download/${jobId}/${stemName}.wav`;
+
+        if (info.has_midi) {
+          stemFiles.midi = `${API_URL}/api/download/${jobId}/${stemName}.mid`;
+        }
+        if (info.has_xml) {
+          stemFiles.musicxml = `${API_URL}/api/download/${jobId}/${stemName}.musicxml`;
+        }
+        if (info.has_pdf) {
+          // Add ?disposition=inline for PDF viewing
+          stemFiles.pdf = `${API_URL}/api/download/${jobId}/${stemName}.pdf?disposition=inline`;
+        }
+
+        if (result.stems) {
+          result.stems[stemName] = stemFiles;
+        }
+      });
+    }
+
+    // Set convenience URLs from first available stem (prefer vocals > bass > drums)
+    if (result.stems) {
+      const primaryStem = result.stems.vocals || result.stems.bass || result.stems.drums || Object.values(result.stems)[0];
+      if (primaryStem) {
+        result.pdfUrl = primaryStem.pdf;
+        result.midiUrl = primaryStem.midi;
+        result.musicXmlUrl = primaryStem.musicxml;
       }
     }
 
-    // Use the first available stem for now
-    const stems = data.stems || {}
-    const firstStem = Object.values(stems)[0] as any
-
-    return {
-      id: jobId,
-      status: "completed",
-      originalFile: jobId,
-      midiUrl: firstStem?.midi,
-      musicXmlUrl: firstStem?.musicxml,
-      pdfUrl: firstStem?.pdf,
-    }
-  }
+    return result;
+  },
 
   /**
-   * Download helper
+   * Helper to trigger file download
    */
-  static async downloadFile(url: string, filename: string): Promise<void> {
-    const res = await fetch(url)
-    if (!res.ok) throw new Error("Failed to download file")
+  async downloadFile(url: string, filename: string) {
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error("Download failed");
+      const blob = await response.blob();
+      const link = document.createElement("a");
+      link.href = window.URL.createObjectURL(blob);
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(link.href);
+    } catch (error) {
+      console.error("Download failed:", error);
+      throw error;
+    }
+  },
 
-    const blob = await res.blob()
-    const downloadUrl = window.URL.createObjectURL(blob)
-
-    const a = document.createElement("a")
-    a.href = downloadUrl
-    a.download = filename
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    window.URL.revokeObjectURL(downloadUrl)
-  }
-}
+  /**
+   * Download all files for a stem
+   */
+  async downloadStem(stem: StemFiles, stemName: string) {
+    if (stem.midi) await this.downloadFile(stem.midi, `${stemName}.mid`);
+    if (stem.musicxml) await this.downloadFile(stem.musicxml, `${stemName}.musicxml`);
+    if (stem.pdf) await this.downloadFile(stem.pdf, `${stemName}.pdf`);
+  },
+};

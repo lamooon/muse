@@ -30,6 +30,20 @@ staticfiles/
 
 # Output artifacts
 /media/outputs/
+/documentation/
+/node_modules/
+/.next/
 
+# Backend specific
+backend/ml_models/
+backend/test_output/
+backend/media/
+backend/*.wav
+backend/*.mp3
+backend/test_*.py
+backend/debug_*.py
+backend/test_audio/
 
-.idea
+# General patterns
+*.pt
+*.idea

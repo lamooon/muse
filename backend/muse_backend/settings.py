@@ -12,6 +12,8 @@ https://docs.djangoproject.com/en/5.0/ref/settings/
 
 from pathlib import Path
 import os
+import warnings
+
 import sys
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -126,12 +128,22 @@ STATIC_URL = 'static/'
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.0/ref/settings/#default-auto-field
 
-DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+DEFAULT_AUTO_FIELD = 'django.db.ml_models.BigAutoField'
 
 # medias
 MEDIA_URL = '/media/'
 MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
 
 # onset-and-frames
-sys.path.append(os.path.join(BASE_DIR, "onsets-and-frames"))
 CORS_ALLOW_ALL_ORIGINS = True
+
+# Suppress librosa FutureWarnings
+warnings.filterwarnings("ignore", category=FutureWarning, module="librosa")
+
+# Suppress pkg_resources UserWarnings
+warnings.filterwarnings("ignore", category=UserWarning, module="librosa")
+
+# Security settings for iframe embedding (PDF viewer)
+# Allow embedding from specific origins
+X_FRAME_OPTIONS = 'ALLOWALL'  # For development. In prod use 'SAMEORIGIN' or specific allowed hosts
+XS_SHARING_ALLOWED_METHODS = ['POST', 'GET', 'OPTIONS', 'PUT', 'DELETE']

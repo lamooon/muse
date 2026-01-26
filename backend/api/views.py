@@ -1,78 +1,166 @@
+# api/views.py
+"""
+API views for audio upload and transcription.
+"""
+
 import os
 import uuid
+from pathlib import Path
+
+from django.conf import settings
+from django.http import FileResponse, Http404
+from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from django.http import FileResponse, Http404
-from django.conf import settings
+from rest_framework.parsers import MultiPartParser, FormParser
 
-from .tasks import process_audio
+from .tasks import process_audio, process_audio_sync
 
 
 class UploadAudioView(APIView):
+    """Handle audio file uploads and start processing."""
+
+    parser_classes = (MultiPartParser, FormParser)
+
     def post(self, request, *args, **kwargs):
-        file_obj = request.FILES.get('file')
-        if not file_obj:
-            return Response({"error": "No file uploaded"}, status=400)
+        if 'file' not in request.FILES:
+            return Response(
+                {"error": "No file provided"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
+        audio_file = request.FILES['file']
+
+        # Validate file type
+        allowed_extensions = ['.mp3', '.wav', '.flac', '.m4a', '.ogg']
+        ext = Path(audio_file.name).suffix.lower()
+        if ext not in allowed_extensions:
+            return Response(
+                {"error": f"Invalid file type. Allowed: {allowed_extensions}"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Create job directory
         job_id = str(uuid.uuid4())
-        upload_dir = os.path.join(settings.MEDIA_ROOT, 'uploads')
-        os.makedirs(upload_dir, exist_ok=True)
-        upload_path = os.path.join(upload_dir, f"{job_id}.wav")
+        job_dir = Path(settings.MEDIA_ROOT) / 'jobs' / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
 
-        with open(upload_path, 'wb+') as dest:
-            for chunk in file_obj.chunks():
-                dest.write(chunk)
+        # Save uploaded file
+        input_path = job_dir / f"input{ext}"
+        with open(input_path, 'wb') as f:
+            for chunk in audio_file.chunks():
+                f.write(chunk)
 
-        # Run full pipeline
-        process_audio(upload_path, job_id)
+        # Start async processing (if Celery is available)
+        try:
+            task = process_audio.delay(str(input_path), job_id)
+            task_id = task.id
+        except Exception:
+            # Fallback to sync processing for development
+            import threading
+            task_id = job_id
+            
+            # Start sync processing in a background thread
+            thread = threading.Thread(
+                target=process_audio_sync,
+                args=(str(input_path), job_id),
+                daemon=True
+            )
+            thread.start()
+            print(f"Started background thread for job {job_id}")
 
         return Response({
             "job_id": job_id,
-            "download_url": f"/download/{job_id}/"
+            "task_id": task_id,
+            "status": "queued",
+            "message": "Audio uploaded successfully. Processing started."
+        }, status=status.HTTP_202_ACCEPTED)
+
+
+class JobStatusView(APIView):
+    """Check status of a processing job."""
+
+    def get(self, request, job_id, *args, **kwargs):
+        job_dir = Path(settings.MEDIA_ROOT) / 'jobs' / job_id
+
+        if not job_dir.exists():
+            return Response(
+                {"error": "Job not found"},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        # Check if results exist
+        status_file = job_dir / "status.json"
+        if status_file.exists():
+            import json
+            with open(status_file) as f:
+                results = json.load(f)
+            return Response(results)
+
+        # Check Celery task status if available
+        try:
+            from celery.result import AsyncResult
+            from .tasks import process_audio
+
+            # Try to find task result
+            # This is simplified - you'd need to store task_id -> job_id mapping
+            return Response({
+                "job_id": job_id,
+                "status": "processing",
+                "message": "Job is still processing"
+            })
+        except Exception:
+            pass
+
+        return Response({
+            "job_id": job_id,
+            "status": "unknown",
+            "message": "Unable to determine job status"
         })
 
 
 class DownloadResultView(APIView):
-    def get(self, request, job_id, *args, **kwargs):
-        output_path = os.path.join(settings.MEDIA_ROOT, 'outputs', f"{job_id}.zip")
-        if not os.path.exists(output_path):
-            raise Http404("Results not found")
-        return FileResponse(open(output_path, 'rb'), as_attachment=True, filename=f"{job_id}.zip")
+    """Download processed results (MIDI files, etc.)."""
 
+    def get(self, request, job_id, filename, *args, **kwargs):
+        job_dir = Path(settings.MEDIA_ROOT) / 'jobs' / job_id
 
-class JobStatusView(APIView):
-    """
-    Return job status and URLs for generated files (per stem).
-    """
-    def get(self, request, job_id, *args, **kwargs):
-        output_dir = os.path.join(settings.MEDIA_ROOT, "outputs", job_id)
+        # Security: prevent directory traversal
+        file_path = (job_dir / filename).resolve()
+        if not str(file_path).startswith(str(job_dir.resolve())):
+            raise Http404("File not found")
 
-        if not os.path.exists(output_dir):
-            return Response({"status": "pending"})
+        if not file_path.exists():
+            raise Http404("File not found")
 
-        stems = {}
-        for stem in ["bass", "drums", "vocals", "other"]:
-            pdf_path = os.path.join(output_dir, f"{stem}.pdf")
-            midi_path = os.path.join(output_dir, f"{stem}.mid")
-            xml_path = os.path.join(output_dir, f"{stem}.musicxml")
+        # Determine content type
+        content_types = {
+            '.mid': 'audio/midi',
+            '.midi': 'audio/midi',
+            '.wav': 'audio/wav',
+            '.mp3': 'audio/mpeg',
+            '.pdf': 'application/pdf',
+            '.json': 'application/json',
+        }
+        content_type = content_types.get(file_path.suffix.lower(), 'application/octet-stream')
 
-            stem_files = {}
-            if os.path.exists(pdf_path):
-                stem_files["pdf"] = request.build_absolute_uri(
-                    os.path.join(settings.MEDIA_URL, "outputs", job_id, f"{stem}.pdf")
-                )
-            if os.path.exists(midi_path):
-                stem_files["midi"] = request.build_absolute_uri(
-                    os.path.join(settings.MEDIA_URL, "outputs", job_id, f"{stem}.mid")
-                )
-            if os.path.exists(xml_path):
-                stem_files["musicxml"] = request.build_absolute_uri(
-                    os.path.join(settings.MEDIA_URL, "outputs", job_id, f"{stem}.musicxml")
-                )
+        # Check for inline request (for PDF viewing)
+        as_attachment = True
+        disposition = request.GET.get('disposition', 'attachment')
+        if disposition == 'inline':
+            as_attachment = False
 
-            if stem_files:
-                stems[stem] = stem_files
-
-        if stems:
-            return Response({"status": "done", "stems": stems})
-        return Response({"status": "pending"})
+        response = FileResponse(
+            open(file_path, 'rb'),
+            content_type=content_type,
+            as_attachment=as_attachment,
+            filename=filename
+        )
+        
+        # Allow embedding in frontend
+        if not as_attachment:
+            # CSP: allow iframe embedding from frontend ports
+            response['Content-Security-Policy'] = "frame-ancestors 'self' http://localhost:3000 http://localhost:3001 http://127.0.0.1:3000 http://127.0.0.1:3001;"
+            response['X-Frame-Options'] = 'ALLOWALL'
+            
+        return response

@@ -1,0 +1,41 @@
+audio:
+  sample_rate: 22050
+  hop_length: 512       # ~23ms per frame → ~43 fps
+  n_fft: 2048
+  n_mels: 128
+  fmin: 27.5            # A0 — covers piano/guitar low range
+  fmax: 8000.0
+
+vocab:
+  # Options: "majmin" (25 classes) or "majmin7" (37 classes, adds dominant 7th)
+  # Start with majmin for maximum benchmark comparability.
+  # Switch to majmin7 once the pipeline is stable.
+  type: "majmin7"
+
+model:
+  type: crnn
+  cnn_channels: [32, 64, 64]   # channels per CNN block
+  kernel_size: 3
+  lstm_hidden: 256
+  lstm_layers: 2
+  dropout: 0.3
+
+training:
+  batch_size: 32
+  seq_len: 128          # frames per training chunk (~3 seconds)
+  lr: 0.001
+  weight_decay: 0.0001
+  epochs: 60
+  patience: 10          # early stopping patience (epochs)
+  num_workers: 2
+  val_ratio: 0.15       # fraction of training songs held for validation
+  seed: 42
+
+inference:
+  overlap: 0.5          # overlap fraction for chunked inference
+  min_chord_duration: 0.1  # seconds — merge segments shorter than this
+
+paths:
+  data_dir: "data"
+  checkpoints_dir: "checkpoints"
+  predictions_dir: "predictions"

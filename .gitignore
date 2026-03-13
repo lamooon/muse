@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Data & cache (large / generated)
+data/audio/
+data/cache/
+data/*.npy
+*.npy
+*.npz
+*.h5
+*.hdf5
+
+# Model checkpoints (large binaries)
+checkpoints/
+*.pt
+*.pth
+*.onnx
+
+# Predictions (generated output)
+predictions/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Secrets / env
+.env
+*.key
+credentials.*

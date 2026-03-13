@@ -20,6 +20,14 @@ model:
   lstm_layers: 2
   dropout: 0.3
 
+mert:
+  model_name: "m-a-p/MERT-v1-95M"   # 12 layers, 768 hidden
+  finetune_layers: 4                  # fine-tune last 4 transformer layers
+  dropout: 0.3
+  chunk_seconds: 10.0                 # audio chunk duration for training
+  batch_size: 4                       # smaller batches (waveforms are large)
+  lr: 0.0001                          # lower LR for fine-tuning pretrained model
+
 training:
   batch_size: 32
   seq_len: 128          # frames per training chunk (~3 seconds)

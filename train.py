@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """
-Training script for the CRNN chord recognition model.
+Training script for chord recognition models (CRNN or MERT).
 
 Usage:
-    # Train on real data (needs data/manifest.csv)
-    python train.py
+    # CRNN on log-mel features
+    python train.py --preextracted data/prepared
 
-    # Smoke-test the pipeline with synthetic random data (no audio needed)
+    # MERT fine-tuning on waveforms
+    python train.py --model mert --preextracted data/prepared_mert
+
+    # Smoke-test with synthetic data
     python train.py --synthetic
 
-    # Custom config / manifest
-    python train.py --config config/default.yaml --manifest data/manifest.csv
-
     # Resume training from a checkpoint
-    python train.py --resume checkpoints/best.pt
+    python train.py --model mert --preextracted data/prepared_mert --resume checkpoints/best.pt
 
 Checkpoints are saved to:
     checkpoints/best.pt     ← best validation loss
@@ -36,8 +36,9 @@ import yaml
 from torch.utils.data import DataLoader
 
 from src.vocab import Vocabulary
-from src.data.dataset import ChordDataset, SyntheticChordDataset
+from src.data.dataset import ChordDataset, SyntheticChordDataset, PreExtractedDataset, WaveformDataset
 from src.models.crnn import build_crnn
+from src.models.mert_chord import build_mert
 
 
 # ---------------------------------------------------------------------------
@@ -113,8 +114,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', default='config/default.yaml')
     parser.add_argument('--manifest', default='data/manifest.csv')
+    parser.add_argument('--model', default='crnn', choices=['crnn', 'mert'],
+                        help='Model architecture: crnn or mert.')
     parser.add_argument('--synthetic', action='store_true',
                         help='Use synthetic random data (for pipeline testing).')
+    parser.add_argument('--preextracted', default=None,
+                        help='Path to pre-extracted dataset dir (from HF download).')
     parser.add_argument('--resume', default=None, help='Path to checkpoint to resume from.')
     parser.add_argument('--device', default=None,
                         help='Force device: cpu, cuda, mps. Default: auto-detect.')
@@ -140,11 +145,33 @@ def main():
     print(f"Vocabulary: {vocab}")
 
     # --- Datasets ---
+    use_mert = args.model == 'mert'
+
     if args.synthetic:
         print("Using SYNTHETIC data (smoke-test mode).")
         n_train, n_val = 400, 80
         train_ds = SyntheticChordDataset(vocab, cfg, n_samples=n_train, seq_len=train_cfg['seq_len'])
         val_ds   = SyntheticChordDataset(vocab, cfg, n_samples=n_val,   seq_len=train_cfg['seq_len'])
+    elif args.preextracted and use_mert:
+        # MERT: load waveforms for fine-tuning
+        mert_cfg = cfg.get('mert', {})
+        chunk_sec = mert_cfg.get('chunk_seconds', 10.0)
+        print(f"Using MERT waveform dataset: {args.preextracted} (chunks={chunk_sec}s)")
+        train_ds = WaveformDataset(
+            args.preextracted, split='train', chunk_seconds=chunk_sec,
+        )
+        val_ds = WaveformDataset(
+            args.preextracted, split='val', chunk_seconds=chunk_sec,
+        )
+    elif args.preextracted:
+        # CRNN: load pre-extracted log-mel features
+        print(f"Using pre-extracted dataset: {args.preextracted}")
+        train_ds = PreExtractedDataset(
+            args.preextracted, split='train', seq_len=train_cfg['seq_len'],
+        )
+        val_ds = PreExtractedDataset(
+            args.preextracted, split='val', seq_len=train_cfg['seq_len'],
+        )
     else:
         print(f"Loading manifest: {args.manifest}")
         cache_dir = os.path.join(cfg['paths']['data_dir'], 'cache')
@@ -158,29 +185,44 @@ def main():
         )
     print(f"Train chunks: {len(train_ds)}, Val chunks: {len(val_ds)}")
 
+    # --- DataLoaders ---
+    batch_size = train_cfg['batch_size']
+    if use_mert:
+        # MERT needs smaller batches (waveforms are large)
+        batch_size = cfg.get('mert', {}).get('batch_size', 4)
+
     train_loader = DataLoader(
-        train_ds, batch_size=train_cfg['batch_size'], shuffle=True,
+        train_ds, batch_size=batch_size, shuffle=True,
         num_workers=train_cfg['num_workers'], pin_memory=(device.type == 'cuda'),
     )
     val_loader = DataLoader(
-        val_ds, batch_size=train_cfg['batch_size'], shuffle=False,
+        val_ds, batch_size=batch_size, shuffle=False,
         num_workers=train_cfg['num_workers'],
     )
 
     # --- Model ---
-    model = build_crnn(cfg, n_classes=vocab.n_classes).to(device)
-    print(f"Model parameters: {model.count_parameters():,}")
+    if use_mert:
+        model = build_mert(cfg, n_classes=vocab.n_classes).to(device)
+        print(f"Model: MERT ({model.model_name})")
+        print(f"  Total parameters: {model.total_parameters():,}")
+        print(f"  Trainable parameters: {model.count_parameters():,}")
+        print(f"  Fine-tuning last {model.finetune_layers} transformer layers + head")
+    else:
+        model = build_crnn(cfg, n_classes=vocab.n_classes).to(device)
+        print(f"Model: CRNN — {model.count_parameters():,} parameters")
 
-    # --- Loss (with mild class weighting to downweight N) ---
-    # TODO: compute proper class frequencies from training labels
-    # For now, weight class 0 (N) at 0.5 to encourage the model to predict chords
+    # --- Loss ---
     weights = torch.ones(vocab.n_classes, device=device)
     weights[0] = 0.5
     criterion = nn.CrossEntropyLoss(weight=weights)
 
+    # --- Optimizer ---
+    # Only optimize trainable parameters (MERT freezes most of its layers)
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    lr = cfg.get('mert', {}).get('lr', 1e-4) if use_mert else train_cfg['lr']
     optimizer = torch.optim.Adam(
-        model.parameters(),
-        lr=train_cfg['lr'],
+        trainable_params,
+        lr=lr,
         weight_decay=train_cfg['weight_decay'],
     )
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
@@ -231,6 +273,7 @@ def main():
             'best_val_loss': best_val_loss,
             'config': cfg,
             'vocab_type': vocab.vocab_type,
+            'model_type': args.model,
         }
         save_checkpoint(state, latest_path)
 

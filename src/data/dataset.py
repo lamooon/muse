@@ -22,6 +22,7 @@ directly rather than this dataset.
 
 from __future__ import annotations
 
+import glob
 import os
 import random
 from typing import Optional
@@ -189,3 +190,164 @@ class SyntheticChordDataset(Dataset):
         feats = torch.randn(self.seq_len, self.n_mels)
         labels = torch.randint(0, self.n_classes, (self.seq_len,))
         return feats, labels
+
+
+# ------------------------------------------------------------------
+# Pre-extracted dataset (for cluster training — no librosa needed)
+# ------------------------------------------------------------------
+
+class PreExtractedDataset(Dataset):
+    """
+    Dataset for pre-extracted features and labels stored as .npy files.
+
+    Expected directory structure:
+        data_dir/
+          features/{split}/*.npy   # (T, n_mels) float32
+          labels/{split}/*.npy     # (T,) int64
+
+    Each .npy pair is a complete song. This class chunks them into
+    fixed-length segments identically to ChordDataset.
+    """
+
+    def __init__(
+        self,
+        data_dir: str,
+        split: str = 'train',
+        seq_len: int = 128,
+    ):
+        self.seq_len = seq_len
+
+        feat_dir = os.path.join(data_dir, 'features', split)
+        label_dir = os.path.join(data_dir, 'labels', split)
+
+        feat_files = sorted(glob.glob(os.path.join(feat_dir, '*.npy')))
+
+        self._features: list[np.ndarray] = []
+        self._labels: list[np.ndarray] = []
+        self.chunks: list[tuple[int, int]] = []
+
+        for feat_path in feat_files:
+            stem = os.path.splitext(os.path.basename(feat_path))[0]
+            label_path = os.path.join(label_dir, stem + '.npy')
+
+            if not os.path.exists(label_path):
+                print(f"[WARNING] No label file for {stem}, skipping")
+                continue
+
+            feats = np.load(feat_path)   # (T, n_mels)
+            labels = np.load(label_path) # (T,)
+
+            min_len = min(len(feats), len(labels))
+            feats = feats[:min_len]
+            labels = labels[:min_len]
+
+            file_idx = len(self._features)
+            self._features.append(feats)
+            self._labels.append(labels)
+
+            for start in range(0, min_len - seq_len + 1, seq_len):
+                self.chunks.append((file_idx, start))
+
+        print(f"PreExtractedDataset({split}): {len(self._features)} files, {len(self.chunks)} chunks")
+
+    def __len__(self) -> int:
+        return len(self.chunks)
+
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
+        file_idx, frame_start = self.chunks[idx]
+        feats = self._features[file_idx]
+        labels = self._labels[file_idx]
+
+        feat_chunk = feats[frame_start:frame_start + self.seq_len]
+        label_chunk = labels[frame_start:frame_start + self.seq_len]
+
+        return (
+            torch.from_numpy(feat_chunk).float(),
+            torch.from_numpy(label_chunk).long(),
+        )
+
+
+# ------------------------------------------------------------------
+# Waveform dataset (for MERT fine-tuning — loads raw audio)
+# ------------------------------------------------------------------
+
+class WaveformDataset(Dataset):
+    """
+    Dataset for MERT training: loads pre-saved waveform and label .npy files.
+
+    Expected directory structure:
+        data_dir/
+          waveforms/{split}/*.npy   # (n_samples,) float32 at 24kHz
+          labels/{split}/*.npy      # (T,) int64 at MERT's output fps
+
+    Chunks waveforms into fixed-duration segments for batching.
+    Labels are chunked correspondingly (MERT stride = 320 samples).
+    """
+
+    MERT_STRIDE = 320  # CNN encoder total stride
+
+    def __init__(
+        self,
+        data_dir: str,
+        split: str = 'train',
+        chunk_seconds: float = 10.0,
+        sample_rate: int = 24000,
+    ):
+        self.sample_rate = sample_rate
+        self.chunk_samples = int(chunk_seconds * sample_rate)
+        self.chunk_frames = self.chunk_samples // self.MERT_STRIDE
+
+        wav_dir = os.path.join(data_dir, 'waveforms', split)
+        label_dir = os.path.join(data_dir, 'labels', split)
+
+        wav_files = sorted(glob.glob(os.path.join(wav_dir, '*.npy')))
+
+        self._waveforms: list[np.ndarray] = []
+        self._labels: list[np.ndarray] = []
+        self.chunks: list[tuple[int, int]] = []  # (file_idx, sample_start)
+
+        for wav_path in wav_files:
+            stem = os.path.splitext(os.path.basename(wav_path))[0]
+            label_path = os.path.join(label_dir, stem + '.npy')
+
+            if not os.path.exists(label_path):
+                print(f"[WARNING] No label file for {stem}, skipping")
+                continue
+
+            waveform = np.load(wav_path)    # (n_samples,)
+            labels = np.load(label_path)    # (T,)
+
+            file_idx = len(self._waveforms)
+            self._waveforms.append(waveform)
+            self._labels.append(labels)
+
+            # Register chunks by sample offset
+            n_samples = len(waveform)
+            for start in range(0, n_samples - self.chunk_samples + 1, self.chunk_samples):
+                self.chunks.append((file_idx, start))
+
+        print(f"WaveformDataset({split}): {len(self._waveforms)} files, {len(self.chunks)} chunks")
+
+    def __len__(self) -> int:
+        return len(self.chunks)
+
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
+        file_idx, sample_start = self.chunks[idx]
+        waveform = self._waveforms[file_idx]
+        labels = self._labels[file_idx]
+
+        # Waveform chunk
+        wav_chunk = waveform[sample_start:sample_start + self.chunk_samples]
+
+        # Corresponding label chunk (aligned to MERT's output stride)
+        frame_start = sample_start // self.MERT_STRIDE
+        label_chunk = labels[frame_start:frame_start + self.chunk_frames]
+
+        # Pad label if needed (edge case: label array slightly shorter)
+        if len(label_chunk) < self.chunk_frames:
+            label_chunk = np.pad(label_chunk, (0, self.chunk_frames - len(label_chunk)))
+
+        return (
+            torch.from_numpy(wav_chunk).float(),
+            torch.from_numpy(label_chunk).long(),
+        )

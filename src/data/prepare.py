@@ -99,15 +99,20 @@ def build_manifest(
     df = pd.DataFrame(rows)
 
     # Shuffle and assign splits
-    indices = list(range(len(df)))
+    n = len(df)
+    indices = list(range(n))
     random.seed(seed)
     random.shuffle(indices)
 
-    n_test = max(1, int(len(df) * test_ratio))
-    n_val = max(1, int(len(df) * val_ratio))
-    n_train = len(df) - n_val - n_test
+    if n < 3:
+        # Too few files for a proper split — put everything in train
+        splits = ['train'] * n
+    else:
+        n_test = max(1, int(n * test_ratio))
+        n_val = max(1, int(n * val_ratio))
+        n_train = n - n_val - n_test
+        splits = ['train'] * n_train + ['val'] * n_val + ['test'] * n_test
 
-    splits = ['train'] * n_train + ['val'] * n_val + ['test'] * n_test
     df_shuffled = df.iloc[indices].copy()
     df_shuffled['split'] = splits
     df_shuffled = df_shuffled.sort_values('audio_path').reset_index(drop=True)

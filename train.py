@@ -33,8 +33,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import yaml
-from torch.utils.data import DataLoader, random_split
-from tqdm import tqdm
+from torch.utils.data import DataLoader
 
 from src.vocab import Vocabulary
 from src.data.dataset import ChordDataset, SyntheticChordDataset
@@ -185,7 +184,7 @@ def main():
         weight_decay=train_cfg['weight_decay'],
     )
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-        optimizer, mode='min', patience=5, factor=0.5, verbose=True,
+        optimizer, mode='min', patience=5, factor=0.5,
     )
 
     start_epoch = 0

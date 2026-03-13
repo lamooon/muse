@@ -53,9 +53,8 @@ def load_intervals_labels(path: str) -> tuple[np.ndarray, list[str]]:
     intervals: (N, 2) float array of [start, end] seconds
     labels:    list of N chord strings
     """
-    try:
-        segs = parse_lab(path)
-    except Exception:
+    segs = parse_lab(path)
+    if not segs:
         segs = parse_billboard(path)
 
     if not segs:
@@ -108,13 +107,6 @@ def evaluate_pair(pred_path: str, gt_path: str) -> dict:
     if len(est_ivs) == 0:
         return {'wcsr': 0.0, 'duration': ref_end, 'n_ref': len(ref_ivs), 'n_est': 0}
     est_ivs[-1, 1] = min(est_ivs[-1, 1], ref_end)
-
-    # Validate with mir_eval
-    try:
-        mir_eval.chord.validate_chord_labels(ref_labels)
-        mir_eval.chord.validate_chord_labels(est_labels)
-    except Exception as e:
-        print(f"  [WARNING] mir_eval validation failed: {e}")
 
     scores = mir_eval.chord.evaluate(ref_ivs, ref_labels, est_ivs, est_labels)
 

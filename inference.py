@@ -98,9 +98,9 @@ def predict_file(
 
     # Decode
     if smooth == 'viterbi':
-        log_probs = np.log(
-            torch.softmax(torch.from_numpy(all_logits), dim=-1).numpy() + 1e-10
-        )
+        log_probs = torch.log_softmax(
+            torch.from_numpy(all_logits).float(), dim=-1
+        ).numpy()
         trans = make_uniform_transition(vocab.n_classes, self_loop=0.9)
         labels = viterbi_decode(log_probs, trans)
     else:

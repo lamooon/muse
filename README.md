@@ -29,15 +29,40 @@ Switch to `vocab.type: majmin` in config for the standard 25-class benchmark voc
 pip install -r requirements.txt
 ```
 
-## Quick Start: Smoke Test (No Data Needed)
+## Quickstart Validation Checklist
 
-Verify the training pipeline works before touching real audio:
+Run these in order after cloning. Each step must succeed before the next.
 
 ```bash
+# 1. Install dependencies
+pip install -r requirements.txt
+
+# 2. Validate the full pipeline (no data needed, ~10 seconds)
+python validate.py
+
+# 3. Smoke-test training on synthetic random data (~2 min on CPU)
 python train.py --synthetic
+
+# 4. Prepare a manifest from your audio + annotation directories
+python -m src.data.prepare \
+    --audio_dir data/audio \
+    --ann_dir data/annotations \
+    --output data/manifest.csv
+
+# 5. Train CRNN on real data
+python train.py --manifest data/manifest.csv
+
+# 6. Run inference on an audio file
+python inference.py audio/song.wav --checkpoint checkpoints/best.pt \
+    --output predictions/song.lab
+
+# 7. Evaluate predictions against ground truth
+python evaluate.py \
+    --predictions predictions/ \
+    --ground_truth data/annotations/
 ```
 
-Expected output: loss decreasing over ~20 epochs on random data. If this works, the pipeline is wired correctly.
+Steps 1–3 work with zero data. Step 4 onward requires audio files and annotation files on disk.
 
 ## Real Data Setup
 
@@ -168,6 +193,7 @@ chords/
 │   │   └── baseline.py       ← Chroma template matching (comparison)
 │   └── utils/
 │       └── smooth.py         ← Median filter, Viterbi, interval merging
+├── validate.py               ← Pipeline dry-run validation (run first!)
 ├── train.py                  ← Training script
 ├── inference.py              ← Inference on audio files
 ├── evaluate.py               ← WCSR evaluation via mir_eval
@@ -186,9 +212,34 @@ chords/
 | 5 | TODO | Pre-training on MAPS synthetic piano data |
 | 6 | TODO | Replace BiLSTM with Conformer block for FYP extension |
 
+## Assumptions
+
+**Audio input:**
+- Mono or stereo `.wav`, `.mp3`, `.flac`, `.ogg`, `.m4a`, `.aiff`
+- Resampled internally to 22050 Hz mono
+- No minimum/maximum duration requirement (long files are chunked automatically)
+
+**Annotation input:**
+- `.lab` files: tab or space separated `start_sec  end_sec  chord_label` per line
+- Chord labels must use Harte notation with colon separator: `C:maj`, `A:min`, `G:7`, `N`
+- Shorthands like `Cm`, `G7`, `Bb` (without colon) are accepted by the vocab parser but **ground truth files used for evaluation must use Harte notation** (e.g. `C:min` not `Cm`) because `mir_eval` requires it
+
+**Chord vocabulary (v1):**
+- `majmin7` (default): N + 12 major + 12 minor + 12 dominant 7th = **37 classes**
+- `majmin` (benchmark): N + 12 major + 12 minor = **25 classes**
+- Annotations with other qualities (dim, aug, sus, etc.) are folded into the nearest class or N — see `src/vocab.py` for the full mapping table
+
+**Evaluation metrics:**
+- **WCSR (thirds):** fraction of audio duration where the predicted chord root + third intervals match the reference. The primary metric in MIR chord evaluation. A score of 0.60 means 60% of the audio duration is labelled correctly at the thirds level.
+- **MajMin:** like WCSR but only compares root + major/minor quality (ignores 7th). Useful if dom7 accuracy drags overall scores down.
+- **Root:** only checks whether the root note is correct, ignoring quality. Useful for debugging — if root accuracy is high but WCSR is low, the model struggles with quality discrimination.
+- All metrics are **duration-weighted** across files.
+
 ## Known Limitations
 
 - Trained on whatever audio you provide — performance degrades on genres not in training data.
-- No onset detection — chord boundaries come from fixed-rate frame predictions.
-- Dominant 7th chords are harder to distinguish from major; expect lower accuracy on dom7.
+- No onset detection — chord boundaries come from fixed-rate frame predictions (~23ms resolution).
+- Dominant 7th chords are acoustically similar to major; expect lower per-class accuracy on dom7.
 - No real-time processing (batch inference only).
+- Annotations with qualities outside the vocabulary (dim, aug, sus4, etc.) are collapsed, which discards information present in the ground truth.
+- The frame-boundary conversion uses truncation (`int(time * fps)`), so chords shorter than one frame (~23ms) may be lost.

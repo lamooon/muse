@@ -37,7 +37,7 @@ _QUALITY_TO_MAJMIN = {
     '6': 'maj', 'add9': 'maj', '2': 'maj',
     'sus2': 'maj', 'sus4': 'maj', '5': 'maj',
     # 7th mapped to maj in 25-class vocab
-    '7': 'maj',
+    '7': 'maj', 'dom7': 'maj',
     # minor variants → min
     'min': 'min', 'm': 'min',
     'min7': 'min', 'm7': 'min', 'min6': 'min',
@@ -50,7 +50,9 @@ _QUALITY_TO_MAJMIN = {
 _QUALITY_TO_MAJMIN7 = {
     **_QUALITY_TO_MAJMIN,
     # override: dominant 7th gets its own class
-    '7': 'dom7',
+    # Must map to '7' (not 'dom7') to match idx2chord keys like 'C:7'
+    '7': '7',
+    'dom7': '7',
 }
 
 
@@ -116,8 +118,11 @@ class Vocabulary:
             else:
                 root_str = chord_str[:1]
                 quality = chord_str[1:]
-            # Common suffix shorthands
-            if quality == 'm' or quality.startswith('m'):
+            # Common suffix shorthands: 'm' → 'min', 'm7' → 'min7'
+            # But do NOT touch 'min' (already full) or 'maj' variants
+            if quality == 'm':
+                quality = 'min'
+            elif quality.startswith('m') and not quality.startswith('min') and not quality.startswith('maj'):
                 quality = 'min' + quality[1:]
             quality = quality.rstrip('/')
 

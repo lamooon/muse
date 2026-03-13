@@ -43,21 +43,52 @@ AUDIO_EXTENSIONS = {'.wav', '.mp3', '.flac', '.ogg', '.m4a', '.aiff'}
 ANNOTATION_EXTENSIONS = ['.lab', '.txt', '.chords']
 
 
+def _normalize_stem(stem: str) -> str:
+    """
+    Normalize a filename stem for fuzzy matching.
+
+    Handles the common mismatch between CD-rip filenames and Isophonics
+    annotation filenames:
+      Audio:      '01 - I Saw Her Standing There'
+      Annotation: '01_-_I_Saw_Her_Standing_There'
+
+    Both normalize to: '01 - i saw her standing there'
+    """
+    s = stem.lower()
+    s = s.replace('_', ' ')
+    s = ' '.join(s.split())  # collapse multiple spaces
+    return s
+
+
 def find_annotation(audio_path: str, ann_dir: str) -> str | None:
-    """Locate an annotation file for a given audio file."""
+    """
+    Locate an annotation file for a given audio file.
+
+    Matching strategy (in order):
+      1. Exact stem match in ann_dir root
+      2. Exact stem match, recursive
+      3. Normalized stem match, recursive (handles underscore/space differences)
+    """
     stem = os.path.splitext(os.path.basename(audio_path))[0]
-    # Try exact match with various extensions
+    # 1. Exact match in ann_dir root
     for ext in ANNOTATION_EXTENSIONS:
         candidate = os.path.join(ann_dir, stem + ext)
         if os.path.exists(candidate):
             return candidate
-    # Try recursive search
+    # 2. Exact match, recursive
     for root, _, files in os.walk(ann_dir):
         for fname in files:
             if os.path.splitext(fname)[0] == stem:
                 _, fext = os.path.splitext(fname)
                 if fext in ANNOTATION_EXTENSIONS:
                     return os.path.join(root, fname)
+    # 3. Normalized fuzzy match, recursive
+    norm_stem = _normalize_stem(stem)
+    for root, _, files in os.walk(ann_dir):
+        for fname in files:
+            fstem, fext = os.path.splitext(fname)
+            if fext in ANNOTATION_EXTENSIONS and _normalize_stem(fstem) == norm_stem:
+                return os.path.join(root, fname)
     return None
 
 

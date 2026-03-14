@@ -12,8 +12,8 @@ set -e
 cd "$SLURM_SUBMIT_DIR"
 mkdir -p checkpoints logs
 
-# Activate venv if exists
-[ -f venv/bin/activate ] && source venv/bin/activate
+# Activate conda environment
+conda activate bass
 
 # Download dataset from HuggingFace
 DATA_DIR="${TMPDIR:-/tmp}/chord_data"

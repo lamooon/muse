@@ -23,3 +23,10 @@ After completing a set of related code changes, always commit and push to GitHub
   - `lamooon/chords-synth-annotations` — synthetic .lab annotations from MIDI pipeline (private)
 - Evaluation metrics: WCSR (thirds), MajMin, Root accuracy — all duration-weighted via mir_eval
 - Chord LM: `data/chord_lm_isophonics.json` (from Beatles) and `data/chord_lm_synth.json` (from MIDI packs)
+
+## GPU farm
+
+- University HPC, user: `u3571824`
+- Conda environment: `conda activate bass`
+- Run training: `sbatch run.sh` (or `bash run.sh` if already on gpu-interactive node)
+- Repo cloned on cluster, pull latest with `git pull` before runs

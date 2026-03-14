@@ -18,7 +18,9 @@
 # ====================================================================
 # Configuration — edit these as needed
 # ====================================================================
-REPO_ID="${HF_REPO_ID:-lamooon/chords-isophonics}"  # HuggingFace dataset repo
+# HuggingFace dataset repos (MERT waveforms vs CRNN log-mel)
+MERT_REPO="lamooon/chords-isophonics"
+CRNN_REPO="lamooon/chords-isophonics-crnn"
 DATA_DIR="${TMPDIR:-/tmp}/chord_data"                 # Fast local storage on compute node
 WORK_DIR="$SLURM_SUBMIT_DIR"                         # Project root (where you ran sbatch)
 CKPT_DIR="$WORK_DIR/checkpoints"                     # Persistent checkpoint location
@@ -51,6 +53,13 @@ fi
 # Download dataset from HuggingFace
 # ====================================================================
 echo ""
+# Select the right HF repo based on model type
+if [ "$MODEL" = "mert" ]; then
+    REPO_ID="${HF_REPO_ID:-$MERT_REPO}"
+else
+    REPO_ID="${HF_REPO_ID:-$CRNN_REPO}"
+fi
+
 echo "Downloading dataset from HuggingFace: $REPO_ID"
 python -c "
 from huggingface_hub import snapshot_download

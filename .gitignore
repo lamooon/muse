@@ -12,9 +12,7 @@ venv/
 env/
 
 # Data & cache (large / generated)
-data/audio/
-data/cache/
-data/*.npy
+data/
 *.npy
 *.npz
 *.h5

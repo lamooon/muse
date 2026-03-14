@@ -35,9 +35,11 @@ import torch
 import yaml
 
 from src.vocab import Vocabulary
-from src.features.extract import extract_from_file, fps_from_config
+from src.features.extract import extract_from_file, fps_from_config, load_audio
 from src.models.crnn import build_crnn
+from src.models.mert_chord import build_mert, MERT_SAMPLE_RATE, MERT_STRIDE
 from src.utils.smooth import median_filter, make_uniform_transition, viterbi_decode, labels_to_intervals
+from src.utils.chord_lm import load_chord_lm
 
 AUDIO_EXTENSIONS = {'.wav', '.mp3', '.flac', '.ogg', '.m4a', '.aiff'}
 
@@ -51,12 +53,18 @@ def load_model(checkpoint_path: str, device: torch.device):
     ckpt = torch.load(checkpoint_path, map_location=device)
     cfg = ckpt['config']
     vocab_type = ckpt.get('vocab_type', cfg['vocab']['type'])
+    model_type = ckpt.get('model_type', 'crnn')
     vocab = Vocabulary(vocab_type)
-    model = build_crnn(cfg, n_classes=vocab.n_classes)
+
+    if model_type == 'mert':
+        model = build_mert(cfg, n_classes=vocab.n_classes)
+    else:
+        model = build_crnn(cfg, n_classes=vocab.n_classes)
+
     model.load_state_dict(ckpt['model_state'])
     model.eval()
     model.to(device)
-    return model, vocab, cfg
+    return model, vocab, cfg, model_type
 
 
 @torch.no_grad()
@@ -66,8 +74,10 @@ def predict_file(
     vocab: Vocabulary,
     cfg: dict,
     device: torch.device,
+    model_type: str = 'crnn',
     smooth: str = 'median',
     smooth_window: int = 9,
+    transition_matrix: np.ndarray | None = None,
 ) -> list[tuple[float, float, str]]:
     """
     Run inference on a single audio file.
@@ -75,33 +85,71 @@ def predict_file(
     Returns:
         List of (start_sec, end_sec, chord_str) intervals.
     """
+    if model_type == 'mert':
+        return _predict_mert(audio_path, model, vocab, cfg, device, smooth, smooth_window, transition_matrix)
+    else:
+        return _predict_crnn(audio_path, model, vocab, cfg, device, smooth, smooth_window, transition_matrix)
+
+
+def _predict_crnn(audio_path, model, vocab, cfg, device, smooth, smooth_window, transition_matrix):
+    """CRNN inference: extract log-mel, process in seq_len chunks."""
     feats, duration = extract_from_file(audio_path, cfg['audio'], feature='logmel')
     fps = fps_from_config(cfg['audio'])
 
-    # Process in chunks to handle arbitrarily long files
     seq_len = cfg['training']['seq_len']
     n_frames = len(feats)
     all_logits = []
 
-    # Pad to multiple of seq_len
     pad_len = (seq_len - n_frames % seq_len) % seq_len
     if pad_len > 0:
         feats = np.concatenate([feats, np.zeros((pad_len, feats.shape[1]), dtype=np.float32)])
 
     for start in range(0, len(feats), seq_len):
         chunk = feats[start:start + seq_len]
-        chunk_t = torch.from_numpy(chunk).float().unsqueeze(0).to(device)  # (1, T, F)
-        logits = model(chunk_t)  # (1, T, n_classes)
+        chunk_t = torch.from_numpy(chunk).float().unsqueeze(0).to(device)
+        logits = model(chunk_t)
         all_logits.append(logits.squeeze(0).cpu().numpy())
 
-    all_logits = np.concatenate(all_logits, axis=0)[:n_frames]  # (n_frames, n_classes)
+    all_logits = np.concatenate(all_logits, axis=0)[:n_frames]
+    return _decode_logits(all_logits, vocab, fps, cfg, smooth, smooth_window, transition_matrix)
 
-    # Decode
+
+def _predict_mert(audio_path, model, vocab, cfg, device, smooth, smooth_window, transition_matrix):
+    """MERT inference: load waveform at 24kHz, process in chunks."""
+    y, sr = load_audio(audio_path, sample_rate=MERT_SAMPLE_RATE)
+    fps = MERT_SAMPLE_RATE / MERT_STRIDE  # 75 Hz
+    n_frames = len(y) // MERT_STRIDE
+
+    mert_cfg = cfg.get('mert', {})
+    chunk_seconds = mert_cfg.get('chunk_seconds', 10.0)
+    chunk_samples = int(chunk_seconds * MERT_SAMPLE_RATE)
+
+    all_logits = []
+
+    pad_len = (chunk_samples - len(y) % chunk_samples) % chunk_samples
+    if pad_len > 0:
+        y = np.concatenate([y, np.zeros(pad_len, dtype=np.float32)])
+
+    for start in range(0, len(y), chunk_samples):
+        chunk = y[start:start + chunk_samples]
+        chunk_t = torch.from_numpy(chunk).float().unsqueeze(0).to(device)
+        logits = model(chunk_t)
+        all_logits.append(logits.squeeze(0).cpu().numpy())
+
+    all_logits = np.concatenate(all_logits, axis=0)[:n_frames]
+    return _decode_logits(all_logits, vocab, fps, cfg, smooth, smooth_window, transition_matrix)
+
+
+def _decode_logits(all_logits, vocab, fps, cfg, smooth, smooth_window, transition_matrix=None):
+    """Common decoding: logits → smoothed labels → intervals."""
     if smooth == 'viterbi':
         log_probs = torch.log_softmax(
             torch.from_numpy(all_logits).float(), dim=-1
         ).numpy()
-        trans = make_uniform_transition(vocab.n_classes, self_loop=0.9)
+        if transition_matrix is not None:
+            trans = transition_matrix
+        else:
+            trans = make_uniform_transition(vocab.n_classes, self_loop=0.9)
         labels = viterbi_decode(log_probs, trans)
     else:
         labels = all_logits.argmax(axis=-1)
@@ -148,6 +196,8 @@ def main():
     parser.add_argument('--smooth', choices=['none', 'median', 'viterbi'], default='median')
     parser.add_argument('--smooth_window', type=int, default=9,
                         help='Median filter window in frames (default: 9 ≈ 0.2s).')
+    parser.add_argument('--chord_lm', default=None,
+                        help='Path to chord LM JSON (for viterbi decoding with learned transitions).')
     parser.add_argument('--device', default=None)
     args = parser.parse_args()
 
@@ -164,14 +214,22 @@ def main():
     if not os.path.exists(args.checkpoint):
         sys.exit(f"Checkpoint not found: {args.checkpoint}")
 
-    model, vocab, cfg = load_model(args.checkpoint, device)
+    model, vocab, cfg, model_type = load_model(args.checkpoint, device)
 
     # Override config from file if provided
     if args.config:
         with open(args.config) as f:
             cfg.update(yaml.safe_load(f))
 
-    print(f"Model loaded | vocab={vocab} | device={device}")
+    # Load chord LM transition matrix if provided
+    transition_matrix = None
+    if args.chord_lm:
+        if not os.path.exists(args.chord_lm):
+            sys.exit(f"Chord LM not found: {args.chord_lm}")
+        transition_matrix, lm_meta = load_chord_lm(args.chord_lm)
+        print(f"Loaded chord LM from {args.chord_lm} (vocab={lm_meta['vocab_type']})")
+
+    print(f"Model loaded | type={model_type} | vocab={vocab} | device={device}")
 
     # Collect audio files
     if os.path.isdir(args.input):
@@ -190,8 +248,10 @@ def main():
         try:
             intervals = predict_file(
                 audio_path, model, vocab, cfg, device,
+                model_type=model_type,
                 smooth=args.smooth,
                 smooth_window=args.smooth_window,
+                transition_matrix=transition_matrix,
             )
         except Exception as e:
             print(f"  ERROR: {e}")

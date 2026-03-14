@@ -26,9 +26,9 @@ tar xzf "$TARBALL"
 echo "Organizing chord annotations into $DEST ..."
 mkdir -p "$DEST"
 
-# The tarball extracts to: The Beatles Annotations/chordlab/The Beatles/<album>/*.lab
+# The tarball extracts to: chordlab/The Beatles/<album>/*.lab
 # We copy only the chord .lab files, flattening one level
-SRC_DIR="The Beatles Annotations/chordlab/The Beatles"
+SRC_DIR="chordlab/The Beatles"
 
 if [ ! -d "$SRC_DIR" ]; then
     echo "ERROR: Expected directory '$SRC_DIR' not found after extraction."
@@ -38,8 +38,8 @@ fi
 
 cp -r "$SRC_DIR"/* "$DEST"/
 
-# Cleanup
-rm -rf "The Beatles Annotations" "$TARBALL"
+# Cleanup — remove all extracted annotation types and tarball
+rm -rf chordlab all beat keylab seglab "$TARBALL"
 
 # Report
 N_ALBUMS=$(find "$DEST" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')

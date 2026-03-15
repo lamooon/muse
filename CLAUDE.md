@@ -30,3 +30,14 @@ After completing a set of related code changes, always commit and push to GitHub
 - Conda environment: `conda activate bass`
 - Run training: `sbatch run.sh` (or `bash run.sh` if already on gpu-interactive node)
 - Repo cloned on cluster, pull latest with `git pull` before runs
+
+## Training workflow
+
+1. **Push code** to GitHub from local machine
+2. **On cluster:** `git pull && sbatch run.sh`
+3. **After training:** cluster commits and pushes training logs (`train_*.log`) to GitHub
+4. **Locally:** `git pull` to get logs, then analyze and improve model based on those logs
+5. **Model outputs** (`.pt` checkpoints, `.json` configs) → upload to HuggingFace (not git — too large)
+6. **Update** `training_report.md` with results, then commit and push
+
+Training logs are committed to the repo so they can be pulled locally for analysis. Model artifacts go to HuggingFace.

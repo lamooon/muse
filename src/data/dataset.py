@@ -22,13 +22,13 @@ directly rather than this dataset.
 
 from __future__ import annotations
 
+import csv
 import glob
 import os
 import random
 from typing import Optional
 
 import numpy as np
-import pandas as pd
 import torch
 from torch.utils.data import Dataset
 
@@ -70,8 +70,9 @@ class ChordDataset(Dataset):
         self.cache_dir = cache_dir
         self.fps = fps_from_config(self.audio_cfg)
 
-        df = pd.read_csv(manifest_path)
-        self.entries = df[df['split'] == split].reset_index(drop=True)
+        with open(manifest_path) as f:
+            reader = csv.DictReader(f)
+            self.entries = [row for row in reader if row['split'] == split]
 
         # Pre-build chunk index: list of (row_idx, frame_start)
         self.chunks: list[tuple[int, int]] = []
@@ -113,7 +114,7 @@ class ChordDataset(Dataset):
         return labels
 
     def _load_all(self):
-        for row_idx, row in self.entries.iterrows():
+        for row in self.entries:
             audio_path = row['audio_path']
             ann_path = row['annotation_path']
 

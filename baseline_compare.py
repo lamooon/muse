@@ -26,8 +26,9 @@ from __future__ import annotations
 import argparse
 import os
 
+import csv
+
 import numpy as np
-import pandas as pd
 import yaml
 
 from src.vocab import Vocabulary
@@ -122,15 +123,16 @@ def main():
     if args.manifest is None:
         parser.error("Provide --manifest or --audio.")
 
-    df = pd.read_csv(args.manifest)
-    subset = df[df['split'] == args.split].reset_index(drop=True)
+    with open(args.manifest) as f:
+        reader = csv.DictReader(f)
+        subset = [row for row in reader if row['split'] == args.split]
     print(f"Files in '{args.split}': {len(subset)}")
 
     total_frames = 0
     total_correct = 0
     skipped = 0
 
-    for _, row in subset.iterrows():
+    for row in subset:
         audio_path = row['audio_path']
         ann_path   = row['annotation_path']
 

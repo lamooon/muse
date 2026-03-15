@@ -143,7 +143,7 @@ def main():
         y = np.zeros(22050, dtype=np.float32)
         sr = cfg['audio']['sample_rate']
         hop = cfg['audio']['hop_length']
-        expected_frames = 1 + len(y) // hop  # librosa STFT frame count
+        expected_frames = 1 + len(y) // hop  # STFT frame count
 
         log_mel = extract_logmel(y, sample_rate=sr, hop_length=hop,
                                   n_fft=cfg['audio']['n_fft'],

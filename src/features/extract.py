@@ -1,5 +1,5 @@
 """
-Audio feature extraction.
+Audio feature extraction using PyTorch / torchaudio.
 
 Primary feature: log-mel spectrogram.
 Also provides chroma for the classical baseline.
@@ -8,16 +8,14 @@ Design notes:
   - All features are returned as (n_frames, n_features) arrays — time-major,
     matching PyTorch's (batch, seq, features) convention.
   - Normalization: per-file z-score (mean 0, std 1) applied to the whole
-    spectrogram. Simple and works well in practice; can switch to global
-    statistics once you have enough data.
-  - TODO: add SpecAugment / pitch-shift augmentation for training.
-  - TODO: cache pre-computed features to disk for faster epoch iteration.
+    spectrogram.
 """
 
 from __future__ import annotations
 
 import numpy as np
-import librosa
+import torch
+import torchaudio
 
 
 def fps_from_config(cfg: dict) -> float:
@@ -27,8 +25,15 @@ def fps_from_config(cfg: dict) -> float:
 
 def load_audio(path: str, sample_rate: int = 22050) -> tuple[np.ndarray, int]:
     """Load audio as mono float32, resampled to sample_rate."""
-    y, sr = librosa.load(path, sr=sample_rate, mono=True)
-    return y, sr
+    y, sr = torchaudio.load(path)
+    # Convert to mono
+    if y.shape[0] > 1:
+        y = y.mean(dim=0, keepdim=True)
+    y = y.squeeze(0)
+    # Resample if needed
+    if sr != sample_rate:
+        y = torchaudio.functional.resample(y, sr, sample_rate)
+    return y.numpy(), sample_rate
 
 
 def extract_logmel(
@@ -47,25 +52,30 @@ def extract_logmel(
     Returns:
         Array of shape (n_frames, n_mels), float32, z-score normalized.
     """
-    mel = librosa.feature.melspectrogram(
-        y=y,
-        sr=sample_rate,
+    waveform = torch.from_numpy(y).float().unsqueeze(0)  # (1, n_samples)
+
+    mel_transform = torchaudio.transforms.MelSpectrogram(
+        sample_rate=sample_rate,
         n_fft=n_fft,
         hop_length=hop_length,
         n_mels=n_mels,
-        fmin=fmin,
-        fmax=fmax,
+        f_min=fmin,
+        f_max=fmax,
     )
-    # Convert power → dB, clamp floor at -80 dB
-    log_mel = librosa.power_to_db(mel, ref=np.max, top_db=80.0)
-    log_mel = log_mel.T.astype(np.float32)  # (time, n_mels)
+    mel = mel_transform(waveform)  # (1, n_mels, n_frames)
+
+    # Convert power → dB
+    db_transform = torchaudio.transforms.AmplitudeToDB(top_db=80.0)
+    log_mel = db_transform(mel)
+
+    log_mel = log_mel.squeeze(0).permute(1, 0).numpy()  # (n_frames, n_mels)
 
     if normalize:
         mean = log_mel.mean()
         std = log_mel.std() + 1e-8
         log_mel = (log_mel - mean) / std
 
-    return log_mel
+    return log_mel.astype(np.float32)
 
 
 def extract_chroma(
@@ -76,24 +86,44 @@ def extract_chroma(
     normalize: bool = True,
 ) -> np.ndarray:
     """
-    Compute CQT-based chromagram (used by the classical baseline).
+    Compute chromagram via STFT + pitch class binning.
 
     Returns:
         Array of shape (n_frames, 12), float32.
     """
-    chroma = librosa.feature.chroma_cqt(
-        y=y,
-        sr=sample_rate,
+    waveform = torch.from_numpy(y).float().unsqueeze(0)
+
+    # Compute spectrogram
+    spec_transform = torchaudio.transforms.Spectrogram(
+        n_fft=n_fft,
         hop_length=hop_length,
+        power=2.0,
     )
-    chroma = chroma.T.astype(np.float32)  # (time, 12)
+    spec = spec_transform(waveform).squeeze(0)  # (n_freq, n_frames)
+
+    # Map frequency bins to chroma (pitch classes)
+    n_freq = spec.shape[0]
+    freqs = torch.linspace(0, sample_rate / 2, n_freq)
+    # Avoid log(0)
+    freqs[0] = freqs[1] / 2
+
+    # Map to pitch class (0-11) via: pitch_class = round(12 * log2(f/C0)) % 12
+    c0 = 16.35  # C0 frequency
+    pitch_classes = (12 * torch.log2(freqs / c0)).round().long() % 12
+
+    chroma = torch.zeros(12, spec.shape[1])
+    for pc in range(12):
+        mask = pitch_classes == pc
+        if mask.any():
+            chroma[pc] = spec[mask].sum(dim=0)
+
+    chroma = chroma.permute(1, 0).numpy()  # (n_frames, 12)
 
     if normalize:
-        # L2-normalize each frame
         norms = np.linalg.norm(chroma, axis=1, keepdims=True)
         chroma = chroma / (norms + 1e-8)
 
-    return chroma
+    return chroma.astype(np.float32)
 
 
 def extract_from_file(

@@ -31,9 +31,10 @@ import sys
 # Add project root to path so imports work
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import librosa
+import csv
+
 import numpy as np
-import pandas as pd
+import torchaudio
 import yaml
 
 from src.vocab import Vocabulary
@@ -43,7 +44,8 @@ from src.features.extract import fps_from_config
 
 def get_audio_duration(path: str, sr: int = 22050) -> float:
     """Get audio duration in seconds without loading the full waveform."""
-    return librosa.get_duration(path=path)
+    info = torchaudio.info(path)
+    return info.num_frames / info.sample_rate
 
 
 def check_pair(
@@ -178,9 +180,10 @@ def main():
     if args.audio and args.annotation:
         pairs.append((args.audio, args.annotation))
     elif args.manifest:
-        df = pd.read_csv(args.manifest)
-        for _, row in df.iterrows():
-            pairs.append((row['audio_path'], row.get('annotation_path', '')))
+        with open(args.manifest) as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                pairs.append((row['audio_path'], row.get('annotation_path', '')))
     else:
         parser.error("Provide --manifest or (--audio and --annotation).")
 

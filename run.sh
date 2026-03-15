@@ -13,7 +13,8 @@ cd "$PROJECT_ROOT"
 source ~/anaconda3/etc/profile.d/conda.sh
 conda activate bass
 
-pip install mir_eval --quiet 2>/dev/null
+# ─── Install dependencies ────────────────────────────
+pip install -r requirements.txt --quiet 2>/dev/null
 
 SAVE_DIR="checkpoints"
 LOG_FILE="train_$(date +%Y%m%d_%H%M%S).log"

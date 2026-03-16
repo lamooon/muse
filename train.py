@@ -90,8 +90,11 @@ def run_epoch(model, loader, criterion, optimizer, device, training: bool) -> tu
             logits = model(feats)       # (B, T, n_classes)
 
             # Reshape for cross-entropy: (B*T, n_classes) and (B*T,)
-            B, T, C = logits.shape
-            loss = criterion(logits.view(B * T, C), labels.view(B * T))
+            # Truncate to min T — MERT's CNN kernel sizes mean its output length
+            # can differ by ±1 from the label sequence length.
+            B, T_logits, C = logits.shape
+            T = min(T_logits, labels.shape[1])
+            loss = criterion(logits[:, :T].reshape(B * T, C), labels[:, :T].reshape(B * T))
 
             if training:
                 optimizer.zero_grad()

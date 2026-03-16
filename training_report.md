@@ -38,6 +38,23 @@ Experiment log for the chord recognition FYP. Each entry records hyperparameters
 
 ---
 
+## Cluster Run History
+
+### Run 1 — 2026-03-15 (Jobs 127030, 127034) — FAILED
+- **Error:** `CondaError: Run 'conda init' before 'conda activate'`
+- **Fix:** Added `source ~/anaconda3/etc/profile.d/conda.sh` to run.sh
+
+### Run 2 — 2026-03-15 (train_20260315_165353.log) — FAILED
+- **Error:** `ModuleNotFoundError: No module named 'pandas'` — cluster had old code pre-pandas-removal
+- **Fix:** `git pull` on cluster to get updated dataset.py (pandas → csv)
+
+### Run 3 — 2026-03-16 (train_20260316_090939.log) — FAILED (all 5 restarts)
+- **Error:** `RuntimeError: shape '[2996]' is invalid for input of size 3000`
+- **Root cause:** MERT CNN kernel sizes produce 749 output frames for 240000 samples, but `WaveformDataset` labels were sized for 750 (`chunk_samples // 320`). Off-by-one in expected vs actual MERT output length.
+- **Fix:** `train.py` now truncates to `min(T_logits, T_labels)` before loss computation
+
+---
+
 ## Experiments
 
 ### Experiment 1: [PENDING]

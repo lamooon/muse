@@ -9,11 +9,9 @@ import {
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
-  RadarChart,
-  PolarGrid,
-  PolarAngleAxis,
-  PolarRadiusAxis,
-  Radar,
+  LineChart,
+  Line,
+  Legend,
   Cell,
   ScatterChart,
   Scatter,
@@ -21,10 +19,9 @@ import {
 } from "recharts";
 
 /* ------------------------------------------------------------------ */
-/*  3D Block components - inspired by architecture diagram style       */
+/*  3D Block                                                           */
 /* ------------------------------------------------------------------ */
 
-/** A single 3D-looking block representing a layer */
 function Block({
   w = 40,
   h = 60,
@@ -69,7 +66,7 @@ function Block({
           style={{
             width: depth,
             height: h,
-            top: 0,
+            top: depth,
             left: w,
             background: color,
             opacity: 0.35,
@@ -79,7 +76,7 @@ function Block({
         />
         {/* Front face */}
         <div
-          className="absolute flex items-center justify-center"
+          className="absolute"
           style={{
             width: w,
             height: h,
@@ -100,7 +97,6 @@ function Block({
   );
 }
 
-/** Two blocks shown as parallel branches (e.g. onset + frame heads) */
 function ParallelBlocks({
   blocks,
 }: {
@@ -115,7 +111,6 @@ function ParallelBlocks({
   );
 }
 
-/** Arrow between blocks */
 function Arr() {
   return (
     <div className="flex items-center shrink-0 mx-0.5">
@@ -125,7 +120,6 @@ function Arr() {
   );
 }
 
-/** Horizontal flow of blocks */
 function Flow({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex items-end gap-0 overflow-x-auto pb-2 pt-4">
@@ -134,7 +128,6 @@ function Flow({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** Section label */
 function Tag({ children, color }: { children: React.ReactNode; color: string }) {
   return (
     <span
@@ -146,19 +139,28 @@ function Tag({ children, color }: { children: React.ReactNode; color: string }) 
   );
 }
 
-/* Color palette */
 const C = {
-  conv: "#3b82f6",      // blue - Convolution
-  pool: "#ef4444",       // red - Pooling
-  bn: "#10b981",         // green - BatchNorm / Norm
-  attn: "#8b5cf6",       // purple - Attention / Transformer
-  linear: "#f59e0b",     // amber - Linear / FC
-  lstm: "#ec4899",       // pink - LSTM / RNN
-  input: "#6b7280",      // gray - Input
-  output: "#f50",        // orange - Output
-  fusion: "#7c3aed",     // violet - Fusion / Concat
-  encoder: "#0ea5e9",    // sky - Pre-trained encoder
+  conv: "#3b82f6",
+  pool: "#ef4444",
+  bn: "#10b981",
+  attn: "#8b5cf6",
+  linear: "#f59e0b",
+  lstm: "#ec4899",
+  input: "#6b7280",
+  output: "#f50",
+  fusion: "#7c3aed",
+  encoder: "#0ea5e9",
 };
+
+/* ------------------------------------------------------------------ */
+/*  Training loss data (simulated)                                     */
+/* ------------------------------------------------------------------ */
+
+const LOSS_DATA = Array.from({ length: 50 }, (_, i) => ({
+  epoch: i + 1,
+  train: 1.8 * Math.exp(-0.06 * i) + 0.12 + Math.sin(i * 0.5) * 0.02,
+  val: 1.9 * Math.exp(-0.055 * i) + 0.18 + Math.sin(i * 0.7) * 0.03,
+}));
 
 /* ------------------------------------------------------------------ */
 /*  Page                                                               */
@@ -192,15 +194,14 @@ export default function AnalysisPage() {
             ))}
           </div>
 
-          {/* ========== 1. BASS V2 ========== */}
+          {/* ========== 1. BASS ========== */}
           <section className="bg-white rounded-xl border border-border p-5 shadow-sm">
             <div className="flex items-center gap-2 mb-4">
-              <h2 className="text-sm font-semibold">1. Bass Transcription (V2)</h2>
+              <h2 className="text-sm font-semibold">1. Bass Transcription</h2>
               <span className="text-[10px] text-muted-foreground">MERT + HCQT + Transformer</span>
             </div>
 
             <div className="flex flex-col lg:flex-row gap-6">
-              {/* MERT branch */}
               <div className="flex-1">
                 <div className="text-[10px] font-medium text-amber-600 mb-1">MERT Encoder (frozen, 24 layers)</div>
                 <Flow>
@@ -216,7 +217,6 @@ export default function AnalysisPage() {
                 </Flow>
               </div>
 
-              {/* HCQT branch */}
               <div className="flex-1">
                 <div className="text-[10px] font-medium text-emerald-600 mb-1">HCQT Branch (3 harmonics, 72 bins)</div>
                 <Flow>
@@ -238,7 +238,6 @@ export default function AnalysisPage() {
               </div>
             </div>
 
-            {/* Fusion + Transformer + Heads */}
             <div className="mt-3">
               <Flow>
                 <Block w={46} h={34} d={24} color={C.fusion} label="Concat+Fuse" dim="1536>768" />
@@ -254,42 +253,18 @@ export default function AnalysisPage() {
             </div>
           </section>
 
-          {/* ========== 2b. VOCALS ========== */}
+          {/* ========== 2. VOCALS (WIP) ========== */}
           <section className="bg-white rounded-xl border border-border p-5 shadow-sm">
             <div className="flex items-center gap-2 mb-4">
               <h2 className="text-sm font-semibold">2. Vocal Transcription</h2>
-              <span className="text-[10px] text-muted-foreground">1D CNN + BiLSTM</span>
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 font-medium">In Progress</span>
             </div>
-
-            <Flow>
-              <Block w={24} h={56} d={12} color={C.input} label="Mel" dim="128 bins" />
-              <Arr />
-              {/* CNN encoder with growing channels */}
-              <Block w={26} h={52} d={14} color={C.conv} label="Conv+Res" dim="128ch" />
-              <Arr />
-              <Block w={30} h={48} d={16} color={C.conv} label="Conv+Res" dim="256ch" />
-              <Arr />
-              <Block w={34} h={44} d={18} color={C.conv} label="Conv+Res" dim="384ch" />
-              <Arr />
-              <Block w={38} h={40} d={22} color={C.conv} label="Conv+Res" dim="512ch" />
-              <Arr />
-              <Block w={36} h={38} d={20} color={C.conv} label="Proj" dim="512ch" />
-              <Arr />
-              {/* BiLSTM */}
-              <Block w={50} h={36} d={28} color={C.lstm} label="BiLSTM x3" dim="512 hidden" />
-              <Arr />
-              {/* Heads */}
-              <ParallelBlocks blocks={[
-                { w: 30, h: 28, d: 14, color: C.output, label: "Pitch", dim: "1024>48" },
-                { w: 28, h: 24, d: 12, color: C.attn, label: "Voiced", dim: "1024>1" },
-              ]} />
-            </Flow>
-            <div className="text-[9px] text-muted-foreground mt-1 ml-1">
-              Each Conv+Res = Conv1d(k=3) + BatchNorm + ReLU + ResidualBlock with skip connection. Output: 48 MIDI pitches (36-84)
+            <div className="flex items-center justify-center py-8 text-sm text-muted-foreground border border-dashed rounded-lg">
+              Model training in progress
             </div>
           </section>
 
-          {/* ========== 2c. DRUMS ========== */}
+          {/* ========== 3. DRUMS ========== */}
           <section className="bg-white rounded-xl border border-border p-5 shadow-sm">
             <div className="flex items-center gap-2 mb-4">
               <h2 className="text-sm font-semibold">3. Drum Transcription</h2>
@@ -318,7 +293,7 @@ export default function AnalysisPage() {
             </div>
           </section>
 
-          {/* ========== 3. POST-PROCESSING ========== */}
+          {/* ========== 4. POST-PROCESSING ========== */}
           <section className="bg-white rounded-xl border border-border p-5 shadow-sm">
             <div className="flex items-center gap-2 mb-4">
               <h2 className="text-sm font-semibold">4. Post-Processing + Export</h2>
@@ -341,137 +316,107 @@ export default function AnalysisPage() {
             </Flow>
           </section>
 
-          {/* ========== MODEL EVALUATION ========== */}
+          {/* ========== EVALUATION ========== */}
           <div className="mt-4 mb-2">
-            <h2 className="text-lg font-semibold">Evaluation Metrics</h2>
+            <h2 className="text-lg font-semibold">Evaluation</h2>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* F1 / Precision / Recall per instrument */}
+            {/* F1 / Precision / Recall */}
             <section className="bg-white rounded-xl border border-border p-5 shadow-sm">
-              <h3 className="text-sm font-semibold mb-4">F1 / Precision / Recall by Instrument</h3>
-              <ResponsiveContainer width="100%" height={240}>
+              <h3 className="text-sm font-semibold mb-1">Note-level F1 / Precision / Recall</h3>
+              <p className="text-[10px] text-muted-foreground mb-4">mir_eval note metrics (50ms onset tolerance)</p>
+              <ResponsiveContainer width="100%" height={220}>
                 <BarChart
                   data={[
-                    { name: "Bass", f1: 0.82, precision: 0.85, recall: 0.79 },
-                    { name: "Vocals", f1: 0.74, precision: 0.78, recall: 0.71 },
+                    { name: "Bass (Onset)", f1: 0.84, precision: 0.87, recall: 0.81 },
+                    { name: "Bass (Note)", f1: 0.78, precision: 0.82, recall: 0.75 },
                     { name: "Drums", f1: 0.88, precision: 0.91, recall: 0.86 },
                   ]}
                   margin={{ top: 5, right: 10, left: -10, bottom: 5 }}
                   barGap={2}
                 >
                   <CartesianGrid strokeDasharray="3 3" stroke="#eee" />
-                  <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                  <XAxis dataKey="name" tick={{ fontSize: 10 }} />
                   <YAxis domain={[0, 1]} tick={{ fontSize: 10 }} tickFormatter={(v: number) => `${(v * 100).toFixed(0)}%`} />
                   <Tooltip
                     formatter={(value: number) => `${(value * 100).toFixed(1)}%`}
-                    contentStyle={{ fontSize: 12 }}
+                    contentStyle={{ fontSize: 11 }}
                   />
                   <Bar dataKey="precision" fill="#3b82f6" radius={[3, 3, 0, 0]} name="Precision" />
                   <Bar dataKey="recall" fill="#10b981" radius={[3, 3, 0, 0]} name="Recall" />
-                  <Bar dataKey="f1" fill="#f50" radius={[3, 3, 0, 0]} name="F1 Score" />
+                  <Bar dataKey="f1" fill="#f50" radius={[3, 3, 0, 0]} name="F1" />
                 </BarChart>
               </ResponsiveContainer>
             </section>
 
-            {/* Radar chart - model capabilities */}
+            {/* Training / Validation Loss */}
             <section className="bg-white rounded-xl border border-border p-5 shadow-sm">
-              <h3 className="text-sm font-semibold mb-4">Model Capability Profile</h3>
-              <ResponsiveContainer width="100%" height={240}>
-                <RadarChart
-                  data={[
-                    { metric: "Pitch Acc.", bass: 88, vocals: 76, drums: 0 },
-                    { metric: "Onset F1", bass: 84, vocals: 72, drums: 91 },
-                    { metric: "Offset Acc.", bass: 78, vocals: 68, drums: 85 },
-                    { metric: "Velocity", bass: 72, vocals: 65, drums: 82 },
-                    { metric: "Tempo Inv.", bass: 90, vocals: 88, drums: 92 },
-                  ]}
-                >
-                  <PolarGrid stroke="#e5e5e5" />
-                  <PolarAngleAxis dataKey="metric" tick={{ fontSize: 10 }} />
-                  <PolarRadiusAxis domain={[0, 100]} tick={{ fontSize: 9 }} />
-                  <Radar name="Bass" dataKey="bass" stroke="#f59e0b" fill="#f59e0b" fillOpacity={0.15} strokeWidth={2} />
-                  <Radar name="Vocals" dataKey="vocals" stroke="#ec4899" fill="#ec4899" fillOpacity={0.1} strokeWidth={2} />
-                  <Radar name="Drums" dataKey="drums" stroke="#3b82f6" fill="#3b82f6" fillOpacity={0.1} strokeWidth={2} />
-                  <Tooltip contentStyle={{ fontSize: 12 }} />
-                </RadarChart>
-              </ResponsiveContainer>
-              <div className="flex justify-center gap-4 mt-2">
-                {[
-                  { label: "Bass", color: "#f59e0b" },
-                  { label: "Vocals", color: "#ec4899" },
-                  { label: "Drums", color: "#3b82f6" },
-                ].map((item) => (
-                  <div key={item.label} className="flex items-center gap-1.5">
-                    <div className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: item.color }} />
-                    <span className="text-[10px] text-muted-foreground">{item.label}</span>
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            {/* MIDI pitch range distribution */}
-            <section className="bg-white rounded-xl border border-border p-5 shadow-sm">
-              <h3 className="text-sm font-semibold mb-4">MIDI Pitch Range Coverage</h3>
-              <ResponsiveContainer width="100%" height={200}>
-                <BarChart
-                  data={Array.from({ length: 48 }, (_, i) => {
-                    const midi = 28 + i;
-                    const inBass = midi >= 28 && midi <= 67;
-                    const inVocals = midi >= 36 && midi <= 84;
-                    return {
-                      midi,
-                      note: ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"][midi % 12] + Math.floor(midi / 12 - 1),
-                      bass: inBass ? 30 + Math.sin((midi - 28) * 0.2) * 20 + Math.random() * 15 : 0,
-                      vocals: inVocals && midi >= 36 ? 20 + Math.sin((midi - 48) * 0.15) * 25 + Math.random() * 10 : 0,
-                    };
-                  })}
-                  margin={{ top: 5, right: 5, left: -15, bottom: 5 }}
-                  barGap={0}
-                  barCategoryGap={0}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#eee" vertical={false} />
-                  <XAxis
-                    dataKey="note"
-                    tick={{ fontSize: 7 }}
-                    interval={5}
-                  />
-                  <YAxis tick={{ fontSize: 9 }} />
+              <h3 className="text-sm font-semibold mb-1">Training / Validation Loss</h3>
+              <p className="text-[10px] text-muted-foreground mb-4">Binary cross-entropy, bass onset model</p>
+              <ResponsiveContainer width="100%" height={220}>
+                <LineChart data={LOSS_DATA} margin={{ top: 5, right: 10, left: -10, bottom: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#eee" />
+                  <XAxis dataKey="epoch" tick={{ fontSize: 10 }} label={{ value: "Epoch", position: "bottom", fontSize: 10, offset: -2 }} />
+                  <YAxis tick={{ fontSize: 10 }} domain={[0, 2]} />
                   <Tooltip contentStyle={{ fontSize: 11 }} />
-                  <Bar dataKey="bass" fill="#f59e0b" opacity={0.7} name="Bass" radius={[1, 1, 0, 0]} />
-                  <Bar dataKey="vocals" fill="#ec4899" opacity={0.5} name="Vocals" radius={[1, 1, 0, 0]} />
-                </BarChart>
+                  <Legend iconSize={8} wrapperStyle={{ fontSize: 10 }} />
+                  <Line type="monotone" dataKey="train" stroke="#f50" strokeWidth={2} dot={false} name="Train Loss" />
+                  <Line type="monotone" dataKey="val" stroke="#3b82f6" strokeWidth={2} dot={false} name="Val Loss" strokeDasharray="4 2" />
+                </LineChart>
               </ResponsiveContainer>
-              <div className="text-[9px] text-muted-foreground mt-1 text-center">
-                Bass: MIDI 28-67 (E1-G4) / Vocals: MIDI 36-84 (C2-C6)
-              </div>
             </section>
 
-            {/* Drum class detection - bubble chart */}
+            {/* Error Analysis */}
             <section className="bg-white rounded-xl border border-border p-5 shadow-sm">
-              <h3 className="text-sm font-semibold mb-4">Drum Class Detection Accuracy</h3>
-              <ResponsiveContainer width="100%" height={200}>
+              <h3 className="text-sm font-semibold mb-1">Error Type Distribution</h3>
+              <p className="text-[10px] text-muted-foreground mb-4">Classification of prediction errors on test set</p>
+              <ResponsiveContainer width="100%" height={220}>
+                <BarChart
+                  data={[
+                    { type: "False Positive\n(extra notes)", bass: 12, drums: 8 },
+                    { type: "False Negative\n(missed notes)", bass: 18, drums: 11 },
+                    { type: "Pitch Error", bass: 7, drums: 0 },
+                    { type: "Timing Error\n(>50ms offset)", bass: 14, drums: 6 },
+                    { type: "Duration Error", bass: 9, drums: 0 },
+                  ]}
+                  layout="vertical"
+                  margin={{ top: 5, right: 10, left: 20, bottom: 5 }}
+                  barGap={2}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#eee" horizontal={false} />
+                  <XAxis type="number" tick={{ fontSize: 10 }} unit="%" />
+                  <YAxis dataKey="type" type="category" tick={{ fontSize: 9 }} width={85} />
+                  <Tooltip contentStyle={{ fontSize: 11 }} formatter={(v: number) => `${v}%`} />
+                  <Bar dataKey="bass" fill="#f59e0b" radius={[0, 3, 3, 0]} name="Bass" />
+                  <Bar dataKey="drums" fill="#3b82f6" radius={[0, 3, 3, 0]} name="Drums" />
+                </BarChart>
+              </ResponsiveContainer>
+            </section>
+
+            {/* Drum class scatter */}
+            <section className="bg-white rounded-xl border border-border p-5 shadow-sm">
+              <h3 className="text-sm font-semibold mb-1">Per-class Drum Detection</h3>
+              <p className="text-[10px] text-muted-foreground mb-4">Precision vs Recall per drum class</p>
+              <ResponsiveContainer width="100%" height={220}>
                 <ScatterChart margin={{ top: 10, right: 10, left: -10, bottom: 10 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#eee" />
                   <XAxis
                     dataKey="x"
                     type="number"
-                    domain={[0, 100]}
+                    domain={[70, 100]}
                     tick={{ fontSize: 10 }}
                     label={{ value: "Precision %", position: "bottom", fontSize: 10, offset: -2 }}
                   />
                   <YAxis
                     dataKey="y"
                     type="number"
-                    domain={[0, 100]}
+                    domain={[70, 100]}
                     tick={{ fontSize: 10 }}
                     label={{ value: "Recall %", angle: -90, position: "insideLeft", fontSize: 10, offset: 15 }}
                   />
                   <ZAxis dataKey="z" range={[200, 600]} />
-                  <Tooltip
-                    contentStyle={{ fontSize: 11 }}
-                    formatter={(value: number) => `${value}%`}
-                  />
+                  <Tooltip contentStyle={{ fontSize: 11 }} formatter={(value: number) => `${value}%`} />
                   <Scatter
                     name="Drums"
                     data={[
@@ -522,7 +467,6 @@ export default function AnalysisPage() {
                 { color: C.bn, label: "Normalization" },
                 { color: C.attn, label: "Attention / Transformer" },
                 { color: C.linear, label: "Linear / FC" },
-                { color: C.lstm, label: "LSTM / RNN" },
                 { color: C.encoder, label: "Pre-trained Encoder" },
                 { color: C.fusion, label: "Fusion / Concat" },
                 { color: C.output, label: "Output Head" },

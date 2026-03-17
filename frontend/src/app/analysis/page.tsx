@@ -56,7 +56,7 @@ function Block({
             width: w,
             height: depth,
             top: 0,
-            left: depth,
+            left: 0,
             background: color,
             opacity: 0.5,
             transform: "skewX(-45deg)",
@@ -69,7 +69,7 @@ function Block({
           style={{
             width: depth,
             height: h,
-            top: depth,
+            top: 0,
             left: w,
             background: color,
             opacity: 0.35,
@@ -96,6 +96,21 @@ function Block({
           {dim}
         </div>
       )}
+    </div>
+  );
+}
+
+/** Two blocks shown as parallel branches (e.g. onset + frame heads) */
+function ParallelBlocks({
+  blocks,
+}: {
+  blocks: { w: number; h: number; d: number; color: string; label: string; dim: string }[];
+}) {
+  return (
+    <div className="flex flex-col gap-1 items-center shrink-0">
+      {blocks.map((b, i) => (
+        <Block key={i} w={b.w} h={b.h} d={b.d} color={b.color} label={b.label} dim={b.dim} />
+      ))}
     </div>
   );
 }
@@ -230,8 +245,10 @@ export default function AnalysisPage() {
                 <Arr />
                 <Block w={56} h={36} d={30} color={C.attn} label="Transformer x6" dim="8 heads, 768-d" />
                 <Arr />
-                <Block w={32} h={32} d={16} color={C.output} label="Onset" dim="768>384>40" />
-                <Block w={32} h={32} d={16} color={C.output} label="Frame" dim="808>384>40" />
+                <ParallelBlocks blocks={[
+                  { w: 32, h: 28, d: 14, color: C.output, label: "Onset", dim: "768>384>40" },
+                  { w: 32, h: 28, d: 14, color: C.output, label: "Frame", dim: "808>384>40" },
+                ]} />
               </Flow>
               <div className="text-[9px] text-muted-foreground mt-1 ml-1">Output: 40 MIDI pitches (28-67)</div>
             </div>
@@ -262,8 +279,10 @@ export default function AnalysisPage() {
               <Block w={50} h={36} d={28} color={C.lstm} label="BiLSTM x3" dim="512 hidden" />
               <Arr />
               {/* Heads */}
-              <Block w={30} h={32} d={16} color={C.output} label="Pitch" dim="1024>48" />
-              <Block w={28} h={28} d={14} color={C.attn} label="Voiced" dim="1024>1" />
+              <ParallelBlocks blocks={[
+                { w: 30, h: 28, d: 14, color: C.output, label: "Pitch", dim: "1024>48" },
+                { w: 28, h: 24, d: 12, color: C.attn, label: "Voiced", dim: "1024>1" },
+              ]} />
             </Flow>
             <div className="text-[9px] text-muted-foreground mt-1 ml-1">
               Each Conv+Res = Conv1d(k=3) + BatchNorm + ReLU + ResidualBlock with skip connection. Output: 48 MIDI pitches (36-84)
@@ -284,8 +303,10 @@ export default function AnalysisPage() {
               <Arr />
               <Block w={50} h={42} d={28} color={C.encoder} label="WavLM x12" dim="768-d, 8 heads" />
               <Arr />
-              <Block w={30} h={34} d={16} color={C.output} label="Frame" dim="768>384>9" />
-              <Block w={28} h={30} d={14} color={C.output} label="Onset" dim="768>192>9" />
+              <ParallelBlocks blocks={[
+                { w: 30, h: 30, d: 14, color: C.output, label: "Frame", dim: "768>384>9" },
+                { w: 28, h: 26, d: 12, color: C.output, label: "Onset", dim: "768>192>9" },
+              ]} />
             </Flow>
 
             <div className="flex flex-wrap gap-1 mt-3">

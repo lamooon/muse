@@ -153,3 +153,28 @@
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
   transform: translateY(-1px);
 }
+
+/* Subtle animated gradient background for the upload area */
+@keyframes gradient-shift {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+.upload-gradient {
+  background: linear-gradient(135deg, #fff8f3 0%, #ffffff 50%, #fff0e6 100%);
+  background-size: 200% 200%;
+  animation: gradient-shift 8s ease infinite;
+}
+
+/* Progress bar orange override */
+[data-slot="progress-indicator"] {
+  background: #f50 !important;
+}
+
+/* Recharts tooltip style */
+.recharts-tooltip-wrapper .recharts-default-tooltip {
+  border-radius: 8px !important;
+  border: 1px solid #e0e0e0 !important;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.08) !important;
+}

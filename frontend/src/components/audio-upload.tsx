@@ -155,7 +155,7 @@ export function AudioUpload({
           className={`border-2 border-dashed rounded-xl p-10 text-center transition-all ${
             isDragOver
               ? "border-[#f50] bg-[#fff0e6] dropzone-active"
-              : "border-border hover:border-[#f50]/50 bg-white"
+              : "border-border hover:border-[#f50]/50 upload-gradient"
           }`}
           onDrop={handleDrop}
           onDragOver={(e) => {

@@ -16,12 +16,10 @@ export default function HomePage() {
   const [seekTime] = useState<number | undefined>(undefined);
   const [audioFileUrl, setAudioFileUrl] = useState<string | null>(null);
 
-  // Track which stem is currently selected
   const [selectedStem, setSelectedStem] = useState<string>("vocals");
 
   const handleUploadComplete = (result: TranscriptionResult) => {
     setTranscriptionResult(result);
-    // Auto-select first available stem
     if (result.stems) {
       const availableStems = Object.keys(result.stems);
       if (availableStems.length > 0) {
@@ -32,7 +30,6 @@ export default function HomePage() {
     }
   };
 
-  // Get current stem's files
   const currentStemFiles: StemFiles | undefined =
     transcriptionResult?.stems?.[selectedStem];
 
@@ -40,10 +37,10 @@ export default function HomePage() {
     <div className="min-h-screen bg-background">
       <Navigation />
 
-      <div className="p-6 space-y-6">
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+      <div className="max-w-7xl mx-auto px-6 py-8">
+        <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
           {/* Left Panel */}
-          <div className="space-y-6">
+          <div className="lg:col-span-2 space-y-5">
             <AudioUpload
               onTranscriptionComplete={handleUploadComplete}
               onFileSelect={(file) =>
@@ -58,7 +55,6 @@ export default function HomePage() {
               seekTime={seekTime}
             />
 
-            {/* Stem Selector */}
             {transcriptionResult?.stems && (
               <StemSelector
                 stems={transcriptionResult.stems}
@@ -69,7 +65,7 @@ export default function HomePage() {
           </div>
 
           {/* Right Panel - Score Display */}
-          <div className="h-[600px]">
+          <div className="lg:col-span-3 h-[640px]">
             {currentStemFiles?.musicxml || currentStemFiles?.pdf ? (
               <ScoreViewer
                 key={`${transcriptionResult?.id}-${selectedStem}`}
@@ -80,11 +76,31 @@ export default function HomePage() {
                 stemName={selectedStem}
               />
             ) : (
-              <div className="h-full flex items-center justify-center border rounded-lg bg-muted/10 p-10">
-                <p className="text-muted-foreground">
+              <div className="h-full flex flex-col items-center justify-center rounded-xl bg-white border border-border shadow-sm p-10">
+                {/* Decorative score illustration */}
+                <div className="mb-6 opacity-[0.08]">
+                  <svg width="200" height="120" viewBox="0 0 200 120" fill="none">
+                    {/* Staff lines */}
+                    {[28, 40, 52, 64, 76].map((y) => (
+                      <line key={y} x1="10" y1={y} x2="190" y2={y} stroke="currentColor" strokeWidth="1.5" />
+                    ))}
+                    {/* Treble clef hint */}
+                    <path d="M30 76c0-24 12-48 12-48s-8 12-8 24c0 8 4 16 10 16s10-8 10-20c0-16-8-28-14-28" stroke="currentColor" strokeWidth="2.5" fill="none" strokeLinecap="round" />
+                    {/* Notes */}
+                    <ellipse cx="70" cy="64" rx="7" ry="5" fill="currentColor" transform="rotate(-15 70 64)" />
+                    <line x1="77" y1="64" x2="77" y2="32" stroke="currentColor" strokeWidth="2" />
+                    <ellipse cx="100" cy="52" rx="7" ry="5" fill="currentColor" transform="rotate(-15 100 52)" />
+                    <line x1="107" y1="52" x2="107" y2="20" stroke="currentColor" strokeWidth="2" />
+                    <ellipse cx="130" cy="58" rx="7" ry="5" fill="currentColor" transform="rotate(-15 130 58)" />
+                    <line x1="137" y1="58" x2="137" y2="26" stroke="currentColor" strokeWidth="2" />
+                    <ellipse cx="160" cy="46" rx="7" ry="5" fill="currentColor" transform="rotate(-15 160 46)" />
+                    <line x1="167" y1="46" x2="167" y2="14" stroke="currentColor" strokeWidth="2" />
+                  </svg>
+                </div>
+                <p className="text-muted-foreground text-sm">
                   {transcriptionResult
-                    ? "Select a stem to view the score..."
-                    : "Upload a file to generate the score..."}
+                    ? "Select a stem to view the score"
+                    : "Upload a file to generate the score"}
                 </p>
               </div>
             )}

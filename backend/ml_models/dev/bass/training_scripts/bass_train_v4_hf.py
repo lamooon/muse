@@ -107,6 +107,8 @@ class Config:
     GRAD_CLIP: float = 1.0
     PATIENCE: int = 7
     USE_AMP: bool = True
+    GRAD_ACCUM: int = 4
+    NUM_WORKERS: int = 4
 
     # Chunk duration in seconds for loading audio
     CHUNK_DURATION: float = 5.0
@@ -977,7 +979,7 @@ def train(config: Config, args):
         train_dataset,
         batch_size=config.BATCH_SIZE,
         shuffle=True,
-        num_workers=2,
+        num_workers=config.NUM_WORKERS,
         drop_last=True,
         pin_memory=True,
     )
@@ -985,7 +987,7 @@ def train(config: Config, args):
         val_dataset,
         batch_size=config.BATCH_SIZE,
         shuffle=False,
-        num_workers=2,
+        num_workers=config.NUM_WORKERS,
         pin_memory=True,
     )
 
@@ -1042,14 +1044,15 @@ def train(config: Config, args):
     scaler = GradScaler() if config.USE_AMP else None
 
     # ---- Resume ----
-    ckpt_path = os.path.join(config.OUTPUT_DIR, "ckpt_latest.pt")
+    latest_ckpt_path = os.path.join(config.OUTPUT_DIR, "latest_v4.pt")
+    resume_path = args.resume if args.resume else latest_ckpt_path
     start_epoch = 1
     best_f1 = 0.0
     global_step = 0
 
-    if os.path.exists(ckpt_path):
-        logger.info(f"Resuming from {ckpt_path}")
-        ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+    if os.path.exists(resume_path):
+        logger.info(f"Resuming from {resume_path}")
+        ckpt = torch.load(resume_path, map_location=device, weights_only=False)
         model.load_state_dict(ckpt["model"], strict=False)
         optimizer.load_state_dict(ckpt["optimizer"])
         scheduler.load_state_dict(ckpt["scheduler"])
@@ -1073,47 +1076,16 @@ def train(config: Config, args):
         epoch_frame_loss = 0.0
         epoch_onset_loss = 0.0
 
+        optimizer.zero_grad()
         pbar = tqdm(train_loader, desc=f"Epoch {epoch}/{config.EPOCHS}")
 
-        for batch in pbar:
+        for batch_idx, batch in enumerate(pbar):
             waveform = batch["waveform"].to(device)
             hcqt = batch["hcqt"].to(device)
             frame_labels = batch["frame_labels"].to(device)
             onset_labels = batch["onset_labels"].to(device)
 
-            if config.USE_AMP:
-                with autocast():
-                    onset_logits, frame_logits = model(waveform, hcqt)
-
-                    # Align temporal dimensions
-                    T_label = frame_labels.shape[1]
-                    if frame_logits.shape[1] != T_label:
-                        frame_logits = F.interpolate(
-                            frame_logits.transpose(1, 2),
-                            size=T_label,
-                            mode="linear",
-                            align_corners=False,
-                        ).transpose(1, 2)
-                        onset_logits = F.interpolate(
-                            onset_logits.transpose(1, 2),
-                            size=T_label,
-                            mode="linear",
-                            align_corners=False,
-                        ).transpose(1, 2)
-
-                    f_loss = frame_criterion(frame_logits, frame_labels)
-                    o_loss = onset_criterion(onset_logits, onset_labels)
-                    loss = f_loss + 0.5 * o_loss
-
-                optimizer.zero_grad()
-                scaler.scale(loss).backward()
-                scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(
-                    model.parameters(), config.GRAD_CLIP
-                )
-                scaler.step(optimizer)
-                scaler.update()
-            else:
+            with autocast() if config.USE_AMP else torch.enable_grad():
                 onset_logits, frame_logits = model(waveform, hcqt)
 
                 # Align temporal dimensions
@@ -1134,16 +1106,29 @@ def train(config: Config, args):
 
                 f_loss = frame_criterion(frame_logits, frame_labels)
                 o_loss = onset_criterion(onset_logits, onset_labels)
-                loss = f_loss + 0.5 * o_loss
+                loss = (f_loss + 2.0 * o_loss) / config.GRAD_ACCUM
 
-                optimizer.zero_grad()
+            if config.USE_AMP:
+                scaler.scale(loss).backward()
+            else:
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(
-                    model.parameters(), config.GRAD_CLIP
-                )
-                optimizer.step()
 
-            scheduler.step()
+            if (batch_idx + 1) % config.GRAD_ACCUM == 0:
+                if config.USE_AMP:
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_(
+                        model.parameters(), config.GRAD_CLIP
+                    )
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    torch.nn.utils.clip_grad_norm_(
+                        model.parameters(), config.GRAD_CLIP
+                    )
+                    optimizer.step()
+                optimizer.zero_grad()
+                scheduler.step()
+
             global_step += 1
 
             epoch_loss += loss.item()
@@ -1177,7 +1162,7 @@ def train(config: Config, args):
         if f1 > best_f1:
             best_f1 = f1
             patience_ctr = 0
-            best_path = os.path.join(config.OUTPUT_DIR, "best_model.pth")
+            best_path = os.path.join(config.OUTPUT_DIR, "best_v4.pt")
             torch.save(
                 {
                     "model": model.state_dict(),
@@ -1209,7 +1194,7 @@ def train(config: Config, args):
         }
         if scaler:
             ckpt_data["scaler"] = scaler.state_dict()
-        torch.save(ckpt_data, ckpt_path)
+        torch.save(ckpt_data, latest_ckpt_path)
 
         # ---- Early stopping ----
         if patience_ctr >= config.PATIENCE:
@@ -1264,6 +1249,10 @@ if __name__ == "__main__":
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--no_amp", action="store_true", help="Disable AMP")
+    parser.add_argument("--grad_accum", type=int, default=4, help="Gradient accumulation steps")
+    parser.add_argument("--patience", type=int, default=7, help="Early stopping patience")
+    parser.add_argument("--num_workers", type=int, default=4, help="DataLoader num_workers")
+    parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint to resume from")
 
     # Model
     parser.add_argument(
@@ -1298,6 +1287,9 @@ if __name__ == "__main__":
     config.LEARNING_RATE = args.lr
     config.SEED = args.seed
     config.USE_AMP = not args.no_amp
+    config.GRAD_ACCUM = args.grad_accum
+    config.PATIENCE = args.patience
+    config.NUM_WORKERS = args.num_workers
     config.MERT_MODEL_ID = args.mert_model
     config.HIDDEN_DIM = args.hidden_dim
     config.N_TRANSFORMER_LAYERS = args.n_layers

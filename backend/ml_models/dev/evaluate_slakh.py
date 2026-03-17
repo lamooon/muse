@@ -117,6 +117,59 @@ logger = logging.getLogger("evaluate_slakh")
 SLAKH_REPO = "schismaudio/slakh2100"
 SLAKH_PREFIX = "slakh2100_flac_redux"
 
+
+# ============================================================
+# Demucs Source Separation
+# ============================================================
+
+def run_demucs_separation(mix_path: str, output_dir: str, device: str = "cpu") -> Dict[str, str]:
+    """
+    Separate mix into stems using Demucs (htdemucs).
+    Returns dict mapping stem name → path.
+
+    This enables the full pipeline evaluation:
+      mix → Demucs → per-instrument transcription → evaluate
+    which is directly comparable to MT3's end-to-end approach.
+    """
+    try:
+        from demucs.pretrained import get_model
+        from demucs.apply import apply_model
+        import soundfile as sf
+    except ImportError:
+        logger.error("Demucs not installed. Install with: pip install demucs")
+        raise
+
+    logger.info(f"  Running Demucs on {Path(mix_path).name}...")
+    model = get_model("htdemucs")
+    model.to(device)
+
+    wav_np, sr = sf.read(mix_path)
+    wav = torch.from_numpy(wav_np).float()
+    if wav.dim() == 1:
+        wav = wav.unsqueeze(0)
+    else:
+        wav = wav.t()
+
+    wav = (wav - wav.mean()) / (wav.std() + 1e-5)
+    wav = wav.to(device)
+
+    with torch.no_grad():
+        stems_tensor = apply_model(
+            model, wav[None], device=device,
+            overlap=0.25, shifts=1, split=True, progress=False
+        )[0]
+
+    os.makedirs(output_dir, exist_ok=True)
+    stem_paths = {}
+    for name, audio in zip(model.sources, stems_tensor):
+        path = os.path.join(output_dir, f"{name}.wav")
+        wav_cpu = audio.cpu().numpy().T
+        sf.write(path, wav_cpu, sr)
+        stem_paths[name] = path
+
+    logger.info(f"  Demucs done: {list(stem_paths.keys())}")
+    return stem_paths
+
 # Bass constants
 BASS_MIDI_LOW = 28
 BASS_MIDI_HIGH = 67
@@ -781,8 +834,13 @@ def process_bass_track(
     onset_threshold: float = 0.3,
     frame_threshold: float = 0.3,
     split: str = "test",
+    use_demucs: bool = False,
 ) -> Optional[Dict]:
-    """Download data, run inference, and evaluate one track for bass."""
+    """Download data, run inference, and evaluate one track for bass.
+
+    If use_demucs=True, runs Demucs on mix.flac first (end-to-end pipeline,
+    comparable to MT3). Otherwise uses mix.flac directly (upper bound).
+    """
     logger.info(f"  [{track_name}] Downloading metadata...")
 
     meta_path = download_track_file(track_name, "metadata.yaml", cache_dir, split)
@@ -821,10 +879,24 @@ def process_bass_track(
         logger.info(f"  [{track_name}] No bass notes in ground truth, skipping")
         return None
 
+    # Determine audio input: Demucs-separated or raw mix
+    if use_demucs:
+        demucs_dir = os.path.join(cache_dir, "demucs", track_name)
+        demucs_bass = os.path.join(demucs_dir, "bass.wav")
+        if not os.path.exists(demucs_bass):
+            stem_paths = run_demucs_separation(mix_path, demucs_dir, device)
+            if "bass" not in stem_paths:
+                logger.warning(f"  [{track_name}] Demucs produced no bass stem")
+                return None
+        audio_path = demucs_bass
+        logger.info(f"  [{track_name}] Using Demucs-separated bass")
+    else:
+        audio_path = mix_path
+
     # Inference
     logger.info(f"  [{track_name}] Running bass inference...")
     t0 = time.time()
-    onset_probs, frame_probs = bass_inference(bass_model, mix_path, device)
+    onset_probs, frame_probs = bass_inference(bass_model, audio_path, device)
     inference_time = time.time() - t0
     logger.info(f"  [{track_name}] Inference took {inference_time:.1f}s")
 
@@ -857,8 +929,13 @@ def process_drum_track(
     threshold: float = 0.3,
     split: str = "test",
     is_v22: bool = False,
+    use_demucs: bool = False,
 ) -> Optional[Dict]:
-    """Download data, run inference, and evaluate one track for drums."""
+    """Download data, run inference, and evaluate one track for drums.
+
+    If use_demucs=True, runs Demucs on mix.flac first (end-to-end pipeline,
+    comparable to MT3). Otherwise uses mix.flac directly (upper bound).
+    """
     logger.info(f"  [{track_name}] Downloading metadata...")
 
     meta_path = download_track_file(track_name, "metadata.yaml", cache_dir, split)
@@ -911,14 +988,28 @@ def process_drum_track(
         logger.info(f"  [{track_name}] No drum onsets in ground truth, skipping")
         return None
 
+    # Determine audio input: Demucs-separated or raw mix
+    if use_demucs:
+        demucs_dir = os.path.join(cache_dir, "demucs", track_name)
+        demucs_drums = os.path.join(demucs_dir, "drums.wav")
+        if not os.path.exists(demucs_drums):
+            stem_paths = run_demucs_separation(mix_path, demucs_dir, device)
+            if "drums" not in stem_paths:
+                logger.warning(f"  [{track_name}] Demucs produced no drums stem")
+                return None
+        audio_path = demucs_drums
+        logger.info(f"  [{track_name}] Using Demucs-separated drums")
+    else:
+        audio_path = mix_path
+
     # Inference
     logger.info(f"  [{track_name}] Running drum inference...")
     t0 = time.time()
 
     if is_v22:
-        onset_probs = drum_inference_v22(drum_model, mix_path, device)
+        onset_probs = drum_inference_v22(drum_model, audio_path, device)
     else:
-        onset_probs = drum_inference_9class(drum_model, mix_path, device)
+        onset_probs = drum_inference_9class(drum_model, audio_path, device)
 
     # WavLM and BEATs both produce ~50 fps (16000 / 320)
     fps = 50.0
@@ -1037,7 +1128,7 @@ def print_bass_results(agg: Dict):
     print(f"  {'Std F1':<25} {agg['std_f1']:>10.4f}")
     print(f"  {'Median F1':<25} {agg['median_f1']:>10.4f}")
     print("-" * 70)
-    print(f"  [SOTA Baseline: MT3 onset F1 = 0.62 on Slakh]")
+    print(f"  [SOTA Baseline: MT3 Onset F1 = 0.76 on Slakh (end-to-end from mix)]")
     print("=" * 70)
 
     print(
@@ -1079,7 +1170,7 @@ def print_drum_results(agg: Dict, class_names: List[str]):
         f"{agg['std_macro_f1']:>8.4f}"
     )
     print("-" * 70)
-    print(f"  [SOTA Baseline: MT3 onset F1 = 0.62 on Slakh]")
+    print(f"  [SOTA Baseline: MT3 Onset F1 = 0.76 on Slakh (end-to-end from mix)]")
     print("=" * 70)
 
     print(f"\n  {'Track':<15} {'Macro F1':>10}")
@@ -1164,6 +1255,14 @@ Examples:
         help="Drum onset detection threshold (default: 0.3)",
     )
 
+    # Demucs pipeline mode
+    parser.add_argument(
+        "--use_demucs", action="store_true",
+        help="Run full pipeline: Demucs on mix.flac → transcribe separated stems. "
+             "This gives end-to-end numbers comparable to MT3. "
+             "Without this flag, evaluates on clean Slakh stems (upper bound).",
+    )
+
     args = parser.parse_args()
 
     # ---- Determine device ----
@@ -1231,6 +1330,7 @@ Examples:
                         onset_threshold=args.bass_onset_threshold,
                         frame_threshold=args.bass_frame_threshold,
                         split=args.split,
+                        use_demucs=args.use_demucs,
                     )
                     if result is not None:
                         bass_track_results.append(result)
@@ -1303,6 +1403,7 @@ Examples:
                         threshold=args.drum_threshold,
                         split=args.split,
                         is_v22=is_v22,
+                        use_demucs=args.use_demucs,
                     )
                     if result is not None:
                         drum_track_results.append(result)
@@ -1337,10 +1438,14 @@ Examples:
                 "bass_onset_threshold": args.bass_onset_threshold,
                 "bass_frame_threshold": args.bass_frame_threshold,
                 "drum_threshold": args.drum_threshold,
+                "use_demucs": args.use_demucs,
                 "drum_variant": drum_variant,
             },
             "baselines": {
-                "MT3_onset_f1_slakh": 0.62,
+                "MT3_onset_f1_slakh": 0.76,
+                "MT3_frame_f1_slakh": 0.79,
+                "MT3_onset_offset_f1_slakh": 0.57,
+                "MT3_multi_instrument_f1_slakh": 0.62,
             },
         }
 

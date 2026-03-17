@@ -1,11 +1,12 @@
 # Drum Transcription — Training Report
 
-## SOTA Baseline
+## SOTA Baseline (from MT3 paper Table 2)
 
-| System | Onset F1 | Dataset | Tolerance |
-|--------|----------|---------|-----------|
-| **MT3** | **0.62** | Slakh2100 subset | 50ms |
-| Our target | >= 0.62 | Slakh2100 full test | 50ms |
+| System | Onset F1 | Dataset | Notes |
+|--------|----------|---------|-------|
+| **MT3 (mixture)** | **0.76** | Slakh2100 | End-to-end from mix, all instruments |
+| MT3 multi-instrument F1 | 0.62 | Slakh2100 | Requires instrument assignment (different task) |
+| Our approach | Demucs → per-instrument → AbS | Slakh2100 | Should outperform: clean separated signal |
 
 ---
 
@@ -91,9 +92,9 @@
 
 ### Results (best = epoch 4)
 
-| Metric | Value | vs SOTA (MT3=0.62) |
-|--------|-------|--------------------|
-| **Onset F1 (macro)** | **0.7762** | **+0.156 above SOTA** |
+| Metric | Value | vs MT3 Onset F1=0.76 |
+|--------|-------|----------------------|
+| **Onset F1 (macro)** | **0.7762** | +0.016 (on clean stems, not Demucs) |
 | Frame F1 (macro) | 0.7438 | — |
 
 #### Per-Class Onset F1

@@ -1,11 +1,17 @@
 # Bass Transcription — Training Report
 
-## SOTA Baseline
+## SOTA Baseline (from MT3 paper Table 2)
 
-| System | Note F1 (onset) | Dataset | Tolerance |
-|--------|-----------------|---------|-----------|
-| **MT3** | **0.62** | Slakh2100 subset | 50ms onset, 50 cent pitch |
-| Our target | >= 0.62 | Slakh2100 full test | 50ms onset, 50 cent pitch |
+| System | Metric | Value | Dataset |
+|--------|--------|-------|---------|
+| **MT3 (mixture)** | Onset F1 (all instruments) | **0.76** | Slakh2100 |
+| MT3 | Frame F1 | 0.79 | Slakh2100 |
+| MT3 | Onset+Offset F1 | 0.57 | Slakh2100 |
+| MT3 | Multi-instrument F1 (MIDI Class) | 0.62 | Slakh2100 |
+| **Our approach** | Demucs → bass model → AbS | target > 0.76 | Slakh2100 |
+
+Note: MT3 does end-to-end multi-instrument transcription from mix. Our pipeline
+uses Demucs source separation first, giving each model a cleaner monophonic signal.
 
 ---
 

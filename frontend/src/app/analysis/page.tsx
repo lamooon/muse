@@ -92,16 +92,6 @@ function Arr() {
   );
 }
 
-/** Down arrow for vertical flow */
-function DownArr() {
-  return (
-    <div className="flex flex-col items-center my-1 shrink-0">
-      <div className="h-3 w-px bg-gray-400" />
-      <div className="w-0 h-0 border-l-[3px] border-l-transparent border-r-[3px] border-r-transparent border-t-[5px] border-t-gray-400" />
-    </div>
-  );
-}
-
 /** Horizontal flow of blocks */
 function Flow({ children }: { children: React.ReactNode }) {
   return (
@@ -156,7 +146,6 @@ export default function AnalysisPage() {
           <div className="flex items-center gap-2 flex-wrap">
             {[
               { l: "Audio Input", c: C.input },
-              { l: "Demucs Separation", c: C.conv },
               { l: "Transcription", c: C.attn },
               { l: "Post-Processing", c: C.fusion },
               { l: "Score Output", c: C.output },
@@ -170,69 +159,10 @@ export default function AnalysisPage() {
             ))}
           </div>
 
-          {/* ========== 1. DEMUCS ========== */}
+          {/* ========== 1. BASS V2 ========== */}
           <section className="bg-white rounded-xl border border-border p-5 shadow-sm">
             <div className="flex items-center gap-2 mb-4">
-              <h2 className="text-sm font-semibold">1. Source Separation (Demucs)</h2>
-              <span className="text-[10px] text-muted-foreground">Hybrid Transformer, Meta AI</span>
-            </div>
-
-            <div className="flex flex-col lg:flex-row gap-6">
-              {/* Spectral branch */}
-              <div className="flex-1">
-                <div className="text-[10px] font-medium text-blue-500 mb-1">Spectral Branch</div>
-                <Flow>
-                  <Block w={30} h={55} d={15} color={C.input} label="Input" dim="stereo" />
-                  <Arr />
-                  <Block w={28} h={50} d={14} color={C.conv} label="STFT" />
-                  <Arr />
-                  <Block w={30} h={48} d={16} color={C.conv} label="Conv2d" dim="48ch" />
-                  <Arr />
-                  <Block w={34} h={44} d={18} color={C.conv} label="Conv2d" dim="96ch" />
-                  <Arr />
-                  <Block w={38} h={40} d={22} color={C.conv} label="Conv2d" dim="192ch" />
-                  <Arr />
-                  <Block w={44} h={36} d={26} color={C.conv} label="Conv2d" dim="384ch" />
-                </Flow>
-              </div>
-
-              {/* Temporal branch */}
-              <div className="flex-1">
-                <div className="text-[10px] font-medium text-sky-500 mb-1">Temporal Branch</div>
-                <Flow>
-                  <Block w={30} h={55} d={15} color={C.input} label="Input" dim="stereo" />
-                  <Arr />
-                  <Block w={30} h={48} d={16} color={C.encoder} label="1D Conv" dim="48ch" />
-                  <Arr />
-                  <Block w={34} h={44} d={18} color={C.encoder} label="1D Conv" dim="96ch" />
-                  <Arr />
-                  <Block w={38} h={40} d={22} color={C.encoder} label="1D Conv" dim="192ch" />
-                  <Arr />
-                  <Block w={44} h={36} d={26} color={C.encoder} label="GLU" dim="384ch" />
-                </Flow>
-              </div>
-            </div>
-
-            {/* Cross-attention + output */}
-            <div className="flex items-center gap-2 mt-3">
-              <DownArr />
-              <Flow>
-                <Block w={56} h={32} d={28} color={C.attn} label="Cross-Attn x5" dim="8 heads, d=384" />
-                <Arr />
-                <Block w={50} h={30} d={24} color={C.fusion} label="Mask Est." dim="sigmoid" />
-                <Arr />
-                <Block w={26} h={40} d={12} color={C.output} dim="vocals" />
-                <Block w={26} h={40} d={12} color={C.output} dim="bass" />
-                <Block w={26} h={40} d={12} color={C.output} dim="drums" />
-                <Block w={26} h={40} d={12} color={C.output} dim="other" />
-              </Flow>
-            </div>
-          </section>
-
-          {/* ========== 2a. BASS V2 ========== */}
-          <section className="bg-white rounded-xl border border-border p-5 shadow-sm">
-            <div className="flex items-center gap-2 mb-4">
-              <h2 className="text-sm font-semibold">2a. Bass Transcription (V2)</h2>
+              <h2 className="text-sm font-semibold">1. Bass Transcription (V2)</h2>
               <span className="text-[10px] text-muted-foreground">MERT + HCQT + Transformer</span>
             </div>
 
@@ -292,7 +222,7 @@ export default function AnalysisPage() {
           {/* ========== 2b. VOCALS ========== */}
           <section className="bg-white rounded-xl border border-border p-5 shadow-sm">
             <div className="flex items-center gap-2 mb-4">
-              <h2 className="text-sm font-semibold">2b. Vocal Transcription</h2>
+              <h2 className="text-sm font-semibold">2. Vocal Transcription</h2>
               <span className="text-[10px] text-muted-foreground">1D CNN + BiLSTM</span>
             </div>
 
@@ -325,7 +255,7 @@ export default function AnalysisPage() {
           {/* ========== 2c. DRUMS ========== */}
           <section className="bg-white rounded-xl border border-border p-5 shadow-sm">
             <div className="flex items-center gap-2 mb-4">
-              <h2 className="text-sm font-semibold">2c. Drum Transcription</h2>
+              <h2 className="text-sm font-semibold">3. Drum Transcription</h2>
               <span className="text-[10px] text-muted-foreground">WavLM + Dual Heads</span>
             </div>
 
@@ -352,7 +282,7 @@ export default function AnalysisPage() {
           {/* ========== 3. POST-PROCESSING ========== */}
           <section className="bg-white rounded-xl border border-border p-5 shadow-sm">
             <div className="flex items-center gap-2 mb-4">
-              <h2 className="text-sm font-semibold">3. Post-Processing + Export</h2>
+              <h2 className="text-sm font-semibold">4. Post-Processing + Export</h2>
             </div>
 
             <Flow>

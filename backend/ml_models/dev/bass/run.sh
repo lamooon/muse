@@ -120,16 +120,28 @@ for fname in ['best_v4.pt', 'latest_v4.pt']:
         )
         print(f'  Done')
 
-# Upload eval results
-eval_path = 'checkpoints_v4/eval_results.json'
-if os.path.exists(eval_path):
+# Upload eval results + logs
+for extra in ['eval_results.json', 'slakh_bass_manifest.json']:
+    local = os.path.join('checkpoints_v4', extra)
+    if os.path.exists(local):
+        api.upload_file(
+            path_or_fileobj=local,
+            path_in_repo=f'bass_checkpoints_v4/{extra}',
+            repo_id=repo,
+            repo_type='dataset',
+        )
+        print(f'Uploaded {extra}')
+
+# Upload training log
+import glob as _glob
+for logf in _glob.glob('train_v4_*.log'):
     api.upload_file(
-        path_or_fileobj=eval_path,
-        path_in_repo='bass_checkpoints_v4/eval_results.json',
+        path_or_fileobj=logf,
+        path_in_repo=f'bass_checkpoints_v4/{logf}',
         repo_id=repo,
         repo_type='dataset',
     )
-    print('Eval results uploaded.')
+    print(f'Uploaded {logf}')
 
 print('All uploads complete.')
 " >> "$LOG_FILE" 2>&1

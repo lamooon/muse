@@ -1,0 +1,106 @@
+# Dataset & Pipeline Configuration
+# Vocal Melody Transcription — Data Preparation
+
+# ─── Paths ───────────────────────────────────────────────────
+paths:
+  project_root: "/Users/leehamin/Downloads/vocal"
+  
+  # Raw dataset locations
+  medleydb_audio: "MedleyDB"
+  medleydb_repo: "medleydb-master/medleydb/data"
+  mir_st500_audio: "MIR-ST500"
+  mir_st500_repo: "MIR-ST500/MIR repo/MIR-ST500_20210206"
+  dali_repo: "DALI repo"
+  musdb18: "musdb18"
+  vocalset: "VocalSet/FULL"
+  
+  # Output locations
+  processed_audio: "data/processed/audio"
+  processed_labels: "data/processed/labels"
+  augmented: "data/augmented"
+  oneshots: "data/augmentation/oneshots"
+  
+  # Vocal one-shot sources (will be COPIED, not moved)
+  oneshot_sources:
+    - "/Users/leehamin/Desktop/Samples for Sketch/Slate Digital Omnivox Vocal Sample Pack/Raw Vocals"
+    - "/Users/leehamin/Desktop/Samples for Sketch/Vital Vocals - Future House Acapellas"
+    - "/Users/leehamin/Desktop/Samples for Sketch/Vital Vocals - Soul House Vocals"
+    - "/Users/leehamin/Desktop/Samples for Sketch/Black Octopus Sound - Leviathan 4/Vocals - One Shots"
+    - "/Users/leehamin/Desktop/Samples for Sketch/Cymatics - VIBES + Bonuses/Cymatics - LUCID Vocal Samples"
+    - "/Users/leehamin/Desktop/Samples for Sketch/Cymatics Titan/Vocals"
+    - "/Users/leehamin/Desktop/Samples for Sketch/Sounds of KSHMR Vol 4 Complete Edition/Vocals"
+
+# ─── Audio Config ────────────────────────────────────────────
+audio:
+  sample_rate: 24000   # 24kHz mono (matches paper convention)
+  channels: 1          # mono
+  bit_depth: 16
+  format: "wav"
+  peak_normalize_db: -1.0
+
+# ─── Annotation Config ──────────────────────────────────────
+annotation:
+  # Unified output format: CSV with columns
+  # onset_sec, offset_sec, pitch_midi, pitch_hz, source_dataset
+  min_note_duration_sec: 0.05   # 50ms minimum (filter noise)
+  
+  # F0-to-note conversion (for MedleyDB, ADC2004, etc.)
+  f0_to_note:
+    hop_sec: 0.00580499       # MedleyDB default hop size
+    voicing_threshold: 0.0    # F0 > 0 means voiced
+    pitch_tolerance_cents: 50 # merge notes within 50 cents
+    min_voiced_frames: 3      # minimum consecutive voiced frames
+
+# ─── Augmentation Config ────────────────────────────────────
+augmentation:
+  pitch_shift_semitones: [-4, -3, -2, -1, 1, 2, 3, 4]
+  time_stretch_factors: [0.85, 0.9, 1.1, 1.15]
+  noise_snr_db: [10, 20, 30, 40]
+  vocal_bleed_snr_db: [25, 30, 35, 40]
+  downsample_rates: [22050, 16000]
+  random_eq:
+    num_bands: 3
+    gain_range_db: [-3, 3]
+  
+  # Multiplier: how many augmented versions per original
+  # Set to -1 for all combinations (can be very large), or specific number
+  max_augmentations_per_track: 6
+
+# ─── Split Config ────────────────────────────────────────────
+split:
+  train_ratio: 0.8
+  val_ratio: 0.1
+  test_ratio: 0.1
+  # MIR-ST500 test split is reserved — don't mix into training
+  stratify_by: "source_dataset"
+
+# ─── DALI Config ─────────────────────────────────────────────
+dali:
+  max_songs: 1500          # subset first
+  audio_output_dir: "data/raw/dali_audio"
+
+# ─── Evaluation Config ──────────────────────────────────────
+evaluation:
+  onset_tolerance_sec: 0.05    # 50ms
+  pitch_tolerance_cents: 50    # ±0.5 semitone
+  offset_tolerance_sec: 0.05   # 50ms or 20% of note duration
+  offset_tolerance_ratio: 0.2  # whichever is larger
+  frame_resolution_sec: 0.02   # 20ms (50 fps)
+
+# ─── HuggingFace Config ─────────────────────────────────────
+huggingface:
+  repo_id: "lamooon/vocal-v1"
+  private: false
+
+# ─── Training Config (reference) ────────────────────────────
+training:
+  epochs: 20
+  encoder: "m-a-p/MERT-v1-95M"  # 95M params, fits 40GB VRAM
+  encoder_lr: 1.0e-5
+  head_lr: 1.0e-3
+  batch_size: 8
+  optimizer: "adamw"
+  boundary_loss: "focal"        # focal loss for 1:500 imbalance
+  pitch_loss: "cross_entropy"
+  onset_threshold: 0.45
+  frame_threshold: 0.25

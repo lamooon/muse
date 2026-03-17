@@ -4,11 +4,12 @@ from huggingface_hub import hf_hub_download
 from pathlib import Path
 
 REPO_ID = "lamooon/muse-weights"
-WEIGHTS_DIR = Path(__file__).parent / "ml_models" / "weights"
+WEIGHTS_DIR = Path(__file__).parent / "ml_models" / "prod" / "weights"
 
 WEIGHT_FILES = [
     "bass_v2.pth",
-    "drums.safetensors",
+    "drums_v2.2.pt",
+    "drums.safetensors",  # v1 fallback
 ]
 
 

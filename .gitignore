@@ -35,7 +35,11 @@ staticfiles/
 /.next/
 
 # Backend specific
-backend/ml_models/
+backend/ml_models/dev/
+backend/ml_models/prod/weights/
+backend/ml_models/prod/__pycache__/
+backend/ml_models/prod/beats/__pycache__/
+backend/ml_models/__pycache__/
 backend/test_output/
 backend/media/
 backend/*.wav
@@ -45,5 +49,4 @@ backend/debug_*.py
 backend/test_audio/
 
 # General patterns
-*.pt
 *.idea

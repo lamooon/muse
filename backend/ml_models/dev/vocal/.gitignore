@@ -1,0 +1,51 @@
+# Data & datasets (hosted on HuggingFace)
+data/
+debugs/
+sweep_results/
+annot_tismir/
+f0_tismir/
+MDB-melody-synth/
+MIR-ST500/
+AdoVoc Pro/
+DALI repo/
+
+# Research paper
+research-paper/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Environment
+.env
+*.env
+.venv/
+env/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Training outputs
+outputs/
+*.pt
+*.ckpt
+wandb/
+
+# Logs
+*.log
+nohup.out
+
+# SLURM
+slurm-*.out

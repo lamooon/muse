@@ -1,0 +1,40 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(head -10 /Users/leehamin/Downloads/vocal/data/processed/labels/dali_*.csv 2>/dev/null | head -20)",
+      "Bash(ls -la /Users/leehamin/Downloads/vocal/f0_tismir 2>/dev/null | head -10; echo \"---\"; ls -la /Users/leehamin/Downloads/vocal/annot_tismir 2>/dev/null | head -10; echo \"---\"; find /Users/leehamin/Downloads/vocal -maxdepth 2 -name \"*tismir*\" -o -name \"*dali*\" -o -name \"*DALI*\" 2>/dev/null | head -30)",
+      "Bash(ls -la /Users/leehamin/Downloads/vocal/data/raw/dali/ 2>/dev/null; echo \"---\"; find /Users/leehamin/Downloads/vocal -name \"*.log\" -newer /Users/leehamin/Downloads/vocal/scripts/batch_dali_download.py 2>/dev/null | head -10; echo \"---\"; ls -la /Users/leehamin/Downloads/vocal/dali_download* 2>/dev/null; ls -la /Users/leehamin/Downloads/vocal/scripts/dali_download* 2>/dev/null)",
+      "Bash(python3 -c \"\nfrom huggingface_hub import HfApi\napi = HfApi\\(\\)\nfiles = api.list_repo_files\\('lamooon/vocal-v1', repo_type='dataset'\\)\ndali_files = [f for f in files if 'dali' in f.lower\\(\\)]\nprint\\('DALI files on HuggingFace:'\\)\nfor f in sorted\\(dali_files\\):\n    print\\(f'  {f}'\\)\nprint\\(f'\\\\nTotal DALI files: {len\\(dali_files\\)}'\\)\n\" 2>&1)",
+      "Bash(conda run:*)",
+      "Bash(which python3:*)",
+      "Bash(python3 -c \"\nfrom huggingface_hub import HfApi\napi = HfApi\\(\\)\nfiles = [f.rfilename for f in api.list_repo_tree\\('lamooon/vocal-v1', repo_type='dataset'\\)]\nfor f in sorted\\(files\\):\n    print\\(f\\)\n\" 2>&1)",
+      "Bash(python3 -c \"\nfrom huggingface_hub import HfApi\napi = HfApi\\(\\)\nfiles = api.list_repo_files\\('lamooon/vocal-v1', repo_type='dataset'\\)\nfor f in sorted\\(files\\):\n    print\\(f\\)\n\" 2>&1)",
+      "Bash(python3 << 'EOF'\nimport json\n\n# Load the corrected annotations\nwith open\\('/Users/leehamin/Downloads/vocal/MIR-ST500/MIR repo/MIR-ST500_20210206/MIR-ST500_corrected.json', 'r'\\) as f:\n    data = json.load\\(f\\)\n\n# Get song IDs and check their numeric range\nsong_ids = list\\(data.keys\\(\\)\\)\nsong_ids_int = [int\\(id\\) for id in song_ids]\nsong_ids_int.sort\\(\\)\n\nprint\\(f\"Total songs: {len\\(song_ids_int\\)}\"\\)\nprint\\(f\"ID range: {min\\(song_ids_int\\)} to {max\\(song_ids_int\\)}\"\\)\nprint\\(f\"First 10 IDs: {song_ids_int[:10]}\"\\)\nprint\\(f\"Last 10 IDs: {song_ids_int[-10:]}\"\\)\n\n# Show structure of one entry\nsample_id = song_ids[0]\nprint\\(f\"\\\\nSample entry \\(ID '{sample_id}'\\):\"\\)\nprint\\(json.dumps\\(data[sample_id][:3], indent=2\\)\\)  # First 3 notes\nEOF)",
+      "Bash(python3 -c \"import mir_eval; print\\(f'mir_eval {mir_eval.__version__}'\\)\" 2>&1)",
+      "Bash(ps -p 10603 -o pid,etime 2>&1; echo \"=== download log ===\"; tail -5 data/dali_download.log 2>&1; echo \"=== git setup ===\"; ps -p 36671 -o pid,etime 2>&1; cat data/setup_git.log 2>&1)",
+      "Bash(git add:*)",
+      "Bash(git push:*)",
+      "Bash(git commit:*)",
+      "Bash(chmod +x /Users/leehamin/Downloads/vocal/sweep.sh)",
+      "Bash(cd /Users/leehamin/Downloads/vocal/data/processed/labels/ 2>/dev/null && echo \"=== mir_st500 ===\" && ls mir_st500_* 2>/dev/null | wc -l && echo \"=== dali ===\" && ls dali_* 2>/dev/null | wc -l && echo \"=== medleydb ===\" && ls medleydb_* 2>/dev/null | wc -l && echo \"=== total ===\" && ls | wc -l && echo \"=== other \\(non-matching\\) ===\" && ls | grep -v -E '^\\(mir_st500_|dali_|medleydb_\\)' | head -20 || echo \"Directory does not exist\")",
+      "Bash(find /Users/leehamin/Downloads/vocal/data/augmentation/oneshots/ -type f \\\\\\( -name \"*.wav\" -o -name \"*.mp3\" -o -name \"*.aif\" -o -name \"*.aiff\" -o -name \"*.flac\" \\\\\\) | xargs -I{} basename \"{}\" | grep -iE '\\(min|maj|minor|major\\)' | head -30)",
+      "Bash(tar -tzvf /Users/leehamin/Downloads/MedleyDB_V1.tar.gz)",
+      "Bash(find /Users/leehamin/Downloads -maxdepth 2 -iname '*medley*' -o -iname '*melody*' -o -iname '*f0*' 2>/dev/null | head -20)",
+      "Bash(find /Users/leehamin/Downloads/vocal -maxdepth 3 -path '*/Annotations/Melody*' 2>/dev/null | head -5)",
+      "WebSearch",
+      "Bash(mkdir:*)",
+      "Bash(tar:*)",
+      "Bash(python3:*)",
+      "Bash(python:*)",
+      "Bash(ls:*)",
+      "Bash(xargs -I {} tar -tf {})",
+      "Bash(find:*)",
+      "Bash(du:*)",
+      "Bash(zip:*)",
+      "Bash(chmod:*)",
+      "Bash(grep:*)",
+      "Bash(git checkout:*)",
+      "Bash(git rm:*)"
+    ]
+  }
+}

@@ -1,0 +1,110 @@
+# ─── Vocal Melody Transcription Training Config ───
+# ROSVOT-style Conformer + U-Net with MERT encoder
+
+# ─── Model ─────────────────────────────────────────
+model:
+  encoder:
+    name: "m-a-p/MERT-v1-95M"       # HuggingFace model ID
+    hidden_size: 768                  # MERT-v1-95M output dim
+    freeze: false                     # Fine-tune, NOT freeze
+    lr: 1.0e-5                        # Lower LR for pretrained encoder
+    layer_to_use: -1                  # Use last hidden state (-1 = all layers weighted)
+    use_weighted_layer_sum: true      # Learnable weighted sum of all layers
+
+  unet:
+    channels: [256, 512, 512]         # K=3 down/up layers
+    kernel_size: 3
+    dropout: 0.1
+
+  conformer:
+    num_layers: 4
+    d_model: 512
+    num_heads: 8
+    ff_dim: 2048
+    conv_kernel_size: 31
+    dropout: 0.1
+
+  pitch_decoder:
+    type: "linear"                    # linear or attention
+    num_pitches: 128                  # MIDI 0-127
+    min_pitch: 21                     # A0 (piano low)
+    max_pitch: 108                    # C8
+    num_classes: 88                   # 108 - 21 + 1
+
+  onset_decoder:
+    hidden_dim: 256
+    dropout: 0.1
+
+# ─── Audio ─────────────────────────────────────────
+audio:
+  sample_rate: 24000
+  hop_length: 480                     # 24000 / 50 = 480 → 50fps (20ms frames)
+  segment_length: 10.0                # seconds per training segment
+  segment_frames: 500                 # 10s * 50fps
+
+# ─── Loss ──────────────────────────────────────────
+loss:
+  onset:
+    type: "focal"
+    alpha: 0.85                       # Weight for positive class
+    gamma: 2.0                        # Focal loss focusing parameter
+  pitch:
+    type: "cross_entropy"
+    label_smoothing: 0.05
+  frame:
+    type: "binary_cross_entropy"
+  weights:
+    onset: 1.0
+    pitch: 1.0
+    frame: 0.5                        # Frame loss as auxiliary
+
+# ─── Training ─────────────────────────────────────
+training:
+  epochs: 20
+  batch_size: 8                       # Adjust for 40GB VRAM
+  accumulate_grad_batches: 2          # Effective batch = 16
+  optimizer: "adamw"
+  lr: 1.0e-3                          # Head LR
+  weight_decay: 0.01
+  warmup_epochs: 2
+  scheduler: "cosine"
+
+  # Early stopping
+  patience: 5
+  monitor: "val/onset_f1"
+  mode: "max"
+
+  # Checkpointing
+  save_top_k: 3
+  save_last: true
+
+  # Mixed precision
+  precision: "16-mixed"               # fp16 for VRAM efficiency
+
+  # Data loading
+  num_workers: 4
+  pin_memory: true
+  prefetch_factor: 2
+
+# ─── Eval ──────────────────────────────────────────
+eval:
+  onset_threshold: 0.45
+  frame_threshold: 0.25
+  onset_tolerance_ms: 50
+  pitch_tolerance_cents: 50
+  min_note_duration_ms: 30
+
+# ─── Paths ─────────────────────────────────────────
+paths:
+  dataset_repo: "lamooon/vocal-v1"
+  data_dir: "./data"                  # Local cache for HF dataset
+  output_dir: "./outputs"
+  checkpoint_dir: "./checkpoints"
+  log_dir: "./logs"
+
+# ─── Wandb ─────────────────────────────────────────
+wandb:
+  project: "vocal-transcription"
+  entity: null                        # Uses default
+  name: null                          # Auto-generated
+  enabled: false                      # Set true when ready

@@ -1245,8 +1245,7 @@ class TranscriptionEngine:
 
     WEIGHT_FILES = {
         "bass": "bass_v2.pth",
-        "drums": "drums_v2.2.pt",          # v2.2 BEATs-based (preferred)
-        "drums_v1": "drums.safetensors",   # v1 WavLM-based (fallback)
+        "drums": "drums_v2.2.pt",
         "vocals": "vocals.pt",
     }
 
@@ -1276,25 +1275,10 @@ class TranscriptionEngine:
                 size_mb = path.stat().st_size / (1024 * 1024)
                 print(f"  ✓ {stem}: {filename} ({size_mb:.1f} MB)")
             else:
-                # Don't report drums_v1 as missing if drums v2.2 exists
-                if stem == "drums_v1":
-                    continue
                 print(f"  ✗ {stem}: {filename} not found")
 
     def _get_weights_path(self, stem: str) -> Path:
-        """Get path to weights file for stem, with v2.2 -> v1 fallback for drums."""
-        if stem == "drums":
-            # Prefer v2.2, fall back to v1
-            v22_path = self.weights_dir / self.WEIGHT_FILES["drums"]
-            if v22_path.exists():
-                return v22_path
-            v1_path = self.weights_dir / self.WEIGHT_FILES["drums_v1"]
-            if v1_path.exists():
-                return v1_path
-            raise FileNotFoundError(
-                f"No drum weights found. Tried: {v22_path}, {v1_path}"
-            )
-
+        """Get path to weights file for stem."""
         if stem not in self.WEIGHT_FILES:
             raise ValueError(f"Unknown stem: {stem}. Supported: {list(self.WEIGHT_FILES.keys())}")
 
@@ -1357,15 +1341,10 @@ class TranscriptionEngine:
             model = load_weights(model, str(weights_path), self.device)
 
         elif stem == "drums":
-            if weights_path.name == "drums_v2.2.pt":
-                model = load_drum_model_v22(str(weights_path), self.device)
-                # Switch config to v2.2 classes
-                self.config.drum_classes = self.config.drum_v22_classes
-                self.config.drum_num_classes = self.config.drum_v22_num_classes
-                self._drum_version = "v2.2"
-            else:
-                model = load_drum_model(str(weights_path), self.device)
-                self._drum_version = "v1"
+            model = load_drum_model_v22(str(weights_path), self.device)
+            self.config.drum_classes = self.config.drum_v22_classes
+            self.config.drum_num_classes = self.config.drum_v22_num_classes
+            self._drum_version = "v2.2"
 
         else:
             raise ValueError(f"Unknown stem: {stem}")

@@ -9,7 +9,7 @@ WEIGHTS_DIR = Path(__file__).parent / "ml_models" / "prod" / "weights"
 WEIGHT_FILES = [
     "bass_v2.pth",
     "drums_v2.2.pt",
-    "drums.safetensors",  # v1 fallback
+    "vocals.pt",
 ]
 
 

@@ -34,8 +34,28 @@ staticfiles/
 /node_modules/
 /.next/
 
-# Backend specific
-backend/ml_models/dev/
+# Backend specific - track dev/ code but not weights/checkpoints/data
+backend/ml_models/dev/**/*.pth
+backend/ml_models/dev/**/*.pt
+backend/ml_models/dev/**/*.safetensors
+backend/ml_models/dev/**/*.h5
+backend/ml_models/dev/**/*.npz
+backend/ml_models/dev/**/*.tar
+backend/ml_models/dev/**/*.flac
+backend/ml_models/dev/**/*.wav
+backend/ml_models/dev/**/*.mid
+backend/ml_models/dev/**/checkpoints*/
+backend/ml_models/dev/**/comparison_models/
+backend/ml_models/dev/**/bass_dataset_ready/train/
+backend/ml_models/dev/**/bass_dataset_ready/validation/
+backend/ml_models/dev/**/bass_dataset_ready/test/
+backend/ml_models/dev/**/bass_dataset_ready/IDMT/
+backend/ml_models/dev/**/bass_dataset_ready/augmented/
+backend/ml_models/dev/**/data/
+backend/ml_models/dev/**/outputs/
+backend/ml_models/dev/**/slurm_*.log
+backend/ml_models/dev/**/improvements/
+backend/ml_models/dev/**/debugs/
 backend/ml_models/prod/weights/
 backend/ml_models/prod/__pycache__/
 backend/ml_models/prod/beats/__pycache__/

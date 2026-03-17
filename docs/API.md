@@ -22,7 +22,7 @@ Uploads an audio file and starts the transcription pipeline.
 
 **Request:**
 - Content-Type: `multipart/form-data`
-- Body: `file` — audio file (`.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg`)
+- Body: `file` - audio file (`.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg`)
 - Max size: 500MB
 - Max duration: 30 minutes
 
@@ -52,7 +52,7 @@ GET /api/status/<job_id>/
 
 Polls the processing status of a transcription job.
 
-**Response (200 — Processing):**
+**Response (200 - Processing):**
 ```json
 {
   "status": "processing",
@@ -61,7 +61,7 @@ Polls the processing status of a transcription job.
 }
 ```
 
-**Response (200 — Completed):**
+**Response (200 - Completed):**
 ```json
 {
   "status": "completed",
@@ -92,7 +92,7 @@ Polls the processing status of a transcription job.
 }
 ```
 
-**Response (200 — Error):**
+**Response (200 - Error):**
 ```json
 {
   "status": "error",
@@ -111,11 +111,11 @@ GET /api/download/<job_id>/<filename>
 Downloads a specific output file from a completed job.
 
 **Path Parameters:**
-- `job_id` — UUID of the transcription job
-- `filename` — Name of the file to download
+- `job_id` - UUID of the transcription job
+- `filename` - Name of the file to download
 
 **Query Parameters:**
-- `disposition` — `inline` (view in browser) or `attachment` (download). Default: `attachment`
+- `disposition` - `inline` (view in browser) or `attachment` (download). Default: `attachment`
 
 **Available files per stem:**
 | File | Content-Type | Description |
@@ -139,11 +139,11 @@ GET /api/download/a1b2c3d4/a1b2c3d4.zip
 
 ## Processing Pipeline
 
-1. **Upload** — File saved, job directory created
-2. **Separation** — Demucs splits audio into 4 stems (vocals, bass, drums, other)
-3. **Transcription** — Each stem transcribed using custom ML models (with BasicPitch fallback)
-4. **Export** — MIDI → MusicXML → PDF conversion
-5. **Packaging** — All results bundled into ZIP
+1. **Upload** - File saved, job directory created
+2. **Separation** - Demucs splits audio into 4 stems (vocals, bass, drums, other)
+3. **Transcription** - Each stem transcribed using custom ML models (with BasicPitch fallback)
+4. **Export** - MIDI → MusicXML → PDF conversion
+5. **Packaging** - All results bundled into ZIP
 
 ## Frontend Integration
 

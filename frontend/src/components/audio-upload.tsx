@@ -171,7 +171,7 @@ export function AudioUpload({
             Drop your audio file here
           </p>
           <p className="text-sm text-muted-foreground mb-5">
-            MP3, WAV, FLAC, M4A, or OGG — up to 500MB
+            MP3, WAV, FLAC, M4A, or OGG up to 500MB
           </p>
           <Button
             onClick={() => document.getElementById("file-input")?.click()}

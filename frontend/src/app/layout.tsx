@@ -13,7 +13,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Muse — AI Music Transcription",
+  title: "Muse - AI Music Transcription",
   description:
     "Upload audio and get sheet music. Powered by deep learning source separation and transcription.",
 };

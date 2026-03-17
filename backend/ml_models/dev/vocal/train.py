@@ -829,30 +829,47 @@ def main():
                 from refine import refine_transcription
                 import librosa
 
+                abs_ckpt_path = os.path.join(cfg.output_dir, 'abs_checkpoint.json')
                 refined_pred = []
+                resume_from = 0
+
+                # Resume from checkpoint if it exists
+                if os.path.exists(abs_ckpt_path):
+                    with open(abs_ckpt_path) as f:
+                        ckpt = json.load(f)
+                    refined_pred = ckpt['refined_pred']
+                    resume_from = ckpt['n_done']
+                    print(f"  Resuming AbS from track {resume_from}/{len(all_note_pred)}")
+
                 n_tracks = min(len(all_note_pred), len(test_ds))
 
                 for i in range(n_tracks):
+                    if i < resume_from:
+                        continue
+
                     pred = all_note_pred[i]
                     if not pred:
                         refined_pred.append(pred)
-                        continue
+                    else:
+                        entry = test_ds.manifest[i]
+                        audio_np, _ = librosa.load(entry['_audio_path'],
+                                                   sr=cfg.sample_rate, mono=True)
 
-                    entry = test_ds.manifest[i]
-                    audio_np, _ = librosa.load(entry['_audio_path'],
-                                               sr=cfg.sample_rate, mono=True)
+                        result = refine_transcription(
+                            pred, audio_np, sr=cfg.sample_rate,
+                            bpm=cfg.refine_bpm,
+                            max_iterations=cfg.refine_iter,
+                            verbose=(i < 3),
+                        )
+                        refined_pred.append(result['notes'])
 
-                    result = refine_transcription(
-                        pred, audio_np, sr=cfg.sample_rate,
-                        bpm=cfg.refine_bpm,
-                        max_iterations=cfg.refine_iter,
-                        verbose=(i < 3),
-                    )
-                    refined_pred.append(result['notes'])
+                        if i < 3:
+                            print(f"  Track {i}: {len(pred)} -> {len(result['notes'])} notes, "
+                                  f"{result['num_iterations']} iterations")
 
-                    if i < 3:
-                        print(f"  Track {i}: {len(pred)} -> {len(result['notes'])} notes, "
-                              f"{result['num_iterations']} iterations")
+                    # Save checkpoint after every track
+                    with open(abs_ckpt_path, 'w') as f:
+                        json.dump({'refined_pred': refined_pred, 'n_done': i + 1}, f)
 
                 onset_tol = cfg.onset_tolerance_ms / 1000.0
                 refined_m = aggregate_note_metrics(
@@ -869,6 +886,10 @@ def main():
 
                 delta = refined_m['note_f1'] - metrics.get('note_f1', 0)
                 print(f"  delta note_f1:  {delta:+.4f}")
+
+                # Clean up checkpoint on success
+                if os.path.exists(abs_ckpt_path):
+                    os.remove(abs_ckpt_path)
 
             except Exception as e:
                 import traceback

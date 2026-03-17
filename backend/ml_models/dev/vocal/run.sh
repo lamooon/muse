@@ -144,7 +144,7 @@ python train.py \
     --checkpoint "$SAVE_DIR/best.pt" \
     --per_dataset \
     --refine \
-    --refine_iter 5 \
+    --refine_iter 3 \
     --data_dir ./data \
     --output_dir "$SAVE_DIR" \
     >> "$LOG_FILE" 2>&1

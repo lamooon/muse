@@ -121,7 +121,7 @@ if [ -f "$V8_DIR/best.pt" ]; then
         --hop_length 240 \
         --onset_threshold 0.5 \
         --refine \
-        --refine_iter 5 \
+        --refine_iter 3 \
         --data_dir ./data \
         --output_dir "$V8_DIR" \
         >> "$LOG_FILE" 2>&1

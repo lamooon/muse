@@ -22,7 +22,7 @@ Uploads an audio file and starts the transcription pipeline.
 
 **Request:**
 - Content-Type: `multipart/form-data`
-- Body: `file` - audio file (`.mp3`, `.wav`, `.flac`, `.m4a`, `.ogg`)
+- Body: `file` - audio file (`.mp3`, `.wav`, `.flac`)
 - Max size: 500MB
 - Max duration: 30 minutes
 

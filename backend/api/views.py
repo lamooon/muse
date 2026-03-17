@@ -32,7 +32,7 @@ class UploadAudioView(APIView):
         audio_file = request.FILES['file']
 
         # Validate file type
-        allowed_extensions = ['.mp3', '.wav', '.flac', '.m4a', '.ogg']
+        allowed_extensions = ['.mp3', '.wav', '.flac']
         ext = Path(audio_file.name).suffix.lower()
         if ext not in allowed_extensions:
             return Response(

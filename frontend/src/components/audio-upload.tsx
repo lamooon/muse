@@ -104,9 +104,9 @@ export function AudioUpload({
       const files = Array.from(e.dataTransfer.files);
       const audioFile = files.find(
         (file) =>
-          file.type.startsWith("audio/") ||
           file.name.toLowerCase().endsWith(".mp3") ||
-          file.name.toLowerCase().endsWith(".wav")
+          file.name.toLowerCase().endsWith(".wav") ||
+          file.name.toLowerCase().endsWith(".flac")
       );
       if (audioFile) handleFileUpload(audioFile);
     },
@@ -171,7 +171,7 @@ export function AudioUpload({
             Drop your audio file here
           </p>
           <p className="text-sm text-muted-foreground mb-5">
-            MP3, WAV, FLAC, M4A, or OGG up to 500MB
+            MP3, WAV, or FLAC up to 500MB
           </p>
           <Button
             onClick={() => document.getElementById("file-input")?.click()}
@@ -182,7 +182,7 @@ export function AudioUpload({
           <input
             id="file-input"
             type="file"
-            accept="audio/*,.mp3,.wav,.flac,.m4a,.ogg"
+            accept=".mp3,.wav,.flac,audio/mpeg,audio/wav,audio/flac"
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0];

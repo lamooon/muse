@@ -5,6 +5,7 @@ services:
       - "8000:8000"
     volumes:
       - media_data:/app/media
+      - ./backend/ml_models/weights:/app/ml_models/weights
     environment:
       - DJANGO_DEBUG=1
       - DJANGO_ALLOWED_HOSTS=*

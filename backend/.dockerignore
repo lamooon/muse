@@ -11,3 +11,5 @@ media
 *.mp3
 db.sqlite3
 .DS_Store
+# Weights are bind-mounted at runtime, not baked into image
+ml_models/weights

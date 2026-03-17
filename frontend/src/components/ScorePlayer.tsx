@@ -56,8 +56,8 @@ export default function ScorePlayer({
     Tone.Transport.stop();
     Tone.Transport.cancel(0);
 
-    midi.tracks.forEach((track: any) => {
-      track.notes.forEach((note: any) => {
+    midi.tracks.forEach((track: { notes: { time: number; name: string; duration: number }[] }) => {
+      track.notes.forEach((note: { time: number; name: string; duration: number }) => {
         const when = Tone.now() + note.time;
         player.play(note.name, when, { duration: note.duration });
 

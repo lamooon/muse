@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Music, ZoomIn, ZoomOut, RotateCcw, Download, FileText, PlayCircle } from "lucide-react";
+import { Music, ZoomIn, ZoomOut, Download, FileText, PlayCircle } from "lucide-react";
 import ScorePlayer from "./score-player";
 
 interface ScoreViewerProps {
@@ -21,8 +21,6 @@ export default function ScoreViewer({ pdfUrl, xmlUrl, audioUrl, midiUrl, stemNam
 
   const handleZoomIn = () => setZoom((prev) => Math.min(prev + 25, 200));
   const handleZoomOut = () => setZoom((prev) => Math.max(prev - 25, 50));
-  const handleResetZoom = () => setZoom(100);
-
   const handleDownload = () => {
     if (pdfUrl) {
       window.open(pdfUrl, "_blank");

@@ -83,7 +83,8 @@ export const TranscriptionAPI = {
     };
 
     if (data.summary?.transcriptions) {
-      Object.entries(data.summary.transcriptions).forEach(([stemName, info]: [string, any]) => {
+      Object.entries(data.summary.transcriptions).forEach(([stemName, info]: [string, unknown]) => {
+        const stemInfo = info as { has_midi?: boolean; has_xml?: boolean; has_pdf?: boolean };
         const stemFiles: StemFiles = {};
 
         // Construct URLs for available files
@@ -91,13 +92,13 @@ export const TranscriptionAPI = {
         // Note: Audio files are named "{stem}.wav" in the job directory
         stemFiles.audio = `${API_URL}/api/download/${jobId}/${stemName}.wav`;
 
-        if (info.has_midi) {
+        if (stemInfo.has_midi) {
           stemFiles.midi = `${API_URL}/api/download/${jobId}/${stemName}.mid`;
         }
-        if (info.has_xml) {
+        if (stemInfo.has_xml) {
           stemFiles.musicxml = `${API_URL}/api/download/${jobId}/${stemName}.musicxml`;
         }
-        if (info.has_pdf) {
+        if (stemInfo.has_pdf) {
           // Add ?disposition=inline for PDF viewing
           stemFiles.pdf = `${API_URL}/api/download/${jobId}/${stemName}.pdf?disposition=inline`;
         }

@@ -1,17 +1,7 @@
-Django>=4.2
-djangorestframework>=3.14
-torch>=2.0
-torchaudio
-demucs>=4.0.0
-music21
-pretty_midi
--e ./onsets-and-frames
-
-# requirements.txt
-
 # Django
 django>=4.2
 djangorestframework>=3.14
+django-cors-headers>=4.0
 celery>=5.3
 redis>=5.0
 
@@ -20,22 +10,26 @@ librosa>=0.10
 numpy>=1.24
 scipy>=1.11
 soundfile>=0.12
-torchaudio>=2.0
 
 # Source separation
 demucs>=4.0
 
 # ML models
 torch>=2.0
+torchaudio>=2.0
 transformers>=4.35
 safetensors>=0.4
 
 # Beat tracking
 madmom>=0.17
 
-# MIDI
+# MIDI / Music
 pretty_midi>=0.2.10
 mido>=1.3
+music21
 
 # Synthesis (system dependencies needed)
 # apt-get install fluidsynth fluid-soundfont-gm lilypond
+
+# WSGI server
+gunicorn>=21.2

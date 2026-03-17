@@ -1,0 +1,13 @@
+__pycache__
+*.pyc
+*.pyo
+.venv
+env
+venv
+test_output
+test_audio
+media
+*.wav
+*.mp3
+db.sqlite3
+.DS_Store

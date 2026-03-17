@@ -198,49 +198,66 @@ def synthesize_notes(notes: List[Note], duration_sec: float, sr: int = 24000,
 
 def compute_spectral_distance(original: np.ndarray, synthesized: np.ndarray,
                               sr: int = 24000, hop: int = 512,
-                              n_fft: int = 2048) -> dict:
+                              n_fft: int = 2048,
+                              orig_mel_db=None, orig_onset=None,
+                              orig_chroma=None) -> dict:
     """
     Compare original vs synthesized audio using multiple spectral metrics.
     Returns per-frame distances and aggregate scores.
+
+    Pass orig_mel_db / orig_onset / orig_chroma (pre-computed from the original
+    audio once per track) to skip recomputing them on every candidate call.
     """
     import librosa
 
-    # Align lengths
     min_len = min(len(original), len(synthesized))
-    orig = original[:min_len]
     synth = synthesized[:min_len]
 
-    # Mel spectrograms
-    S_orig = librosa.feature.melspectrogram(y=orig, sr=sr, n_fft=n_fft,
-                                            hop_length=hop, n_mels=80)
+    # ── Mel spectrogram ──────────────────────────────────────────────────────
+    if orig_mel_db is None:
+        S_orig = librosa.feature.melspectrogram(y=original[:min_len], sr=sr,
+                                                n_fft=n_fft, hop_length=hop,
+                                                n_mels=80)
+        _orig_mel_db = librosa.power_to_db(S_orig + 1e-10)
+    else:
+        _orig_mel_db = orig_mel_db
+
     S_synth = librosa.feature.melspectrogram(y=synth, sr=sr, n_fft=n_fft,
                                              hop_length=hop, n_mels=80)
-
-    S_orig_db = librosa.power_to_db(S_orig + 1e-10)
     S_synth_db = librosa.power_to_db(S_synth + 1e-10)
+    min_mel = min(_orig_mel_db.shape[1], S_synth_db.shape[1])
+    frame_dist = np.mean(np.abs(_orig_mel_db[:, :min_mel] - S_synth_db[:, :min_mel]),
+                         axis=0)
 
-    # L1 distance per frame
-    frame_dist = np.mean(np.abs(S_orig_db - S_synth_db), axis=0)
-
-    # Onset strength correlation
-    onset_orig = librosa.onset.onset_strength(y=orig, sr=sr, hop_length=hop)
+    # ── Onset correlation ────────────────────────────────────────────────────
+    if orig_onset is None:
+        _orig_onset = librosa.onset.onset_strength(y=original[:min_len],
+                                                   sr=sr, hop_length=hop)
+    else:
+        _orig_onset = orig_onset
     onset_synth = librosa.onset.onset_strength(y=synth, sr=sr, hop_length=hop)
-    min_frames = min(len(onset_orig), len(onset_synth))
-    onset_corr = np.corrcoef(onset_orig[:min_frames],
-                              onset_synth[:min_frames])[0, 1]
+    min_onset = min(len(_orig_onset), len(onset_synth))
+    onset_corr = np.corrcoef(_orig_onset[:min_onset], onset_synth[:min_onset])[0, 1]
 
-    # Pitch contour distance (chroma)
-    C_orig = librosa.feature.chroma_cqt(y=orig, sr=sr, hop_length=hop)
+    # ── Chroma distance ───────────────────────────────────────────────────────
+    if orig_chroma is None:
+        _orig_chroma = librosa.feature.chroma_cqt(y=original[:min_len],
+                                                  sr=sr, hop_length=hop)
+    else:
+        _orig_chroma = orig_chroma
     C_synth = librosa.feature.chroma_cqt(y=synth, sr=sr, hop_length=hop)
-    min_frames = min(C_orig.shape[1], C_synth.shape[1])
-    chroma_dist = np.mean(np.abs(C_orig[:, :min_frames] - C_synth[:, :min_frames]))
+    min_chroma = min(_orig_chroma.shape[1], C_synth.shape[1])
+    chroma_dist = np.mean(np.abs(_orig_chroma[:, :min_chroma] - C_synth[:, :min_chroma]))
 
+    onset_corr_val = float(onset_corr) if not np.isnan(onset_corr) else 0.0
     return {
         'mel_l1': float(np.mean(frame_dist)),
         'mel_frame_dist': frame_dist,
-        'onset_correlation': float(onset_corr) if not np.isnan(onset_corr) else 0.0,
+        'onset_correlation': onset_corr_val,
         'chroma_distance': float(chroma_dist),
-        'total_score': float(np.mean(frame_dist)) - float(onset_corr if not np.isnan(onset_corr) else 0) * 10 + float(chroma_dist) * 5,
+        'total_score': (float(np.mean(frame_dist))
+                        - onset_corr_val * 10
+                        + float(chroma_dist) * 5),
     }
 
 
@@ -302,8 +319,11 @@ def refine_transcription(
     audio: np.ndarray,
     sr: int = 24000,
     bpm: Optional[float] = None,
-    max_iterations: int = 5,
+    max_iterations: int = 3,
     improvement_threshold: float = 0.5,
+    note_confidences: Optional[List[float]] = None,
+    confidence_threshold: float = 0.85,
+    timing_perturbations: bool = False,
     verbose: bool = True,
 ) -> dict:
     """
@@ -339,9 +359,19 @@ def refine_transcription(
             print(f"[AbS] Estimated BPM: {bpm:.1f} "
                   f"(audio={bpm_audio:.1f}, notes={bpm_notes:.1f})")
 
-    # Step 1: Initial quantization
-    current = quantize_notes(note_objs, bpm)
+    # Start from raw model predictions — quantize after AbS (grid snap is for
+    # sheet music / frontend, not for the refinement signal itself)
+    current = list(note_objs)
     duration = len(audio) / sr
+
+    # Pre-compute original audio features once; reused across all iterations
+    # and all candidate evaluations (avoids O(iter × notes × candidates) recomputation)
+    import librosa
+    _hop = 512
+    orig_mel_db = librosa.power_to_db(
+        librosa.feature.melspectrogram(y=audio, sr=sr, hop_length=_hop, n_mels=80) + 1e-10)
+    orig_onset = librosa.onset.onset_strength(y=audio, sr=sr, hop_length=_hop)
+    orig_chroma = librosa.feature.chroma_cqt(y=audio, sr=sr, hop_length=_hop)
 
     history = []
 
@@ -349,8 +379,11 @@ def refine_transcription(
         # Step 2: Synthesize
         synth = synthesize_notes(current, duration, sr)
 
-        # Step 3: Compare
-        metrics = compute_spectral_distance(audio, synth, sr)
+        # Step 3: Compare (pass pre-computed original features)
+        metrics = compute_spectral_distance(audio, synth, sr,
+                                            orig_mel_db=orig_mel_db,
+                                            orig_onset=orig_onset,
+                                            orig_chroma=orig_chroma)
         score = metrics['total_score']
         history.append({
             'iteration': iteration,
@@ -388,28 +421,39 @@ def refine_transcription(
         changes = 0
 
         for idx, note_score in indexed[:n_to_fix]:
+            # Skip notes the model was already confident about — they're likely correct
+            if (note_confidences is not None and idx < len(note_confidences)
+                    and note_confidences[idx] >= confidence_threshold):
+                continue
+
             best_candidate = improved[idx]
             best_score = note_score
 
-            # Try timing perturbations
-            for candidate in perturb_note_timing(improved[idx], bpm):
-                test = deepcopy(improved)
-                test[idx] = candidate
-                test_synth = synthesize_notes(test, duration, sr)
-                test_metrics = compute_spectral_distance(audio, test_synth, sr)
-                if test_metrics['total_score'] < score:
-                    # Also check this note's local score improved
-                    local_scores = score_per_note(test, test_metrics['mel_frame_dist'], sr)
-                    if local_scores[idx] < best_score:
-                        best_candidate = candidate
-                        best_score = local_scores[idx]
+            # Try timing perturbations (disabled by default — vocals are not grid-aligned)
+            if timing_perturbations:
+                for candidate in perturb_note_timing(improved[idx], bpm):
+                    test = deepcopy(improved)
+                    test[idx] = candidate
+                    test_synth = synthesize_notes(test, duration, sr)
+                    test_metrics = compute_spectral_distance(audio, test_synth, sr,
+                                                             orig_mel_db=orig_mel_db,
+                                                             orig_onset=orig_onset,
+                                                             orig_chroma=orig_chroma)
+                    if test_metrics['total_score'] < score:
+                        local_scores = score_per_note(test, test_metrics['mel_frame_dist'], sr)
+                        if local_scores[idx] < best_score:
+                            best_candidate = candidate
+                            best_score = local_scores[idx]
 
             # Try pitch perturbations
             for candidate in perturb_note_pitch(improved[idx]):
                 test = deepcopy(improved)
                 test[idx] = candidate
                 test_synth = synthesize_notes(test, duration, sr)
-                test_metrics = compute_spectral_distance(audio, test_synth, sr)
+                test_metrics = compute_spectral_distance(audio, test_synth, sr,
+                                                         orig_mel_db=orig_mel_db,
+                                                         orig_onset=orig_onset,
+                                                         orig_chroma=orig_chroma)
                 if test_metrics['total_score'] < score:
                     local_scores = score_per_note(test, test_metrics['mel_frame_dist'], sr)
                     if local_scores[idx] < best_score:
@@ -430,11 +474,14 @@ def refine_transcription(
 
         current = improved
 
-    # Final output
+    # Final output — raw refined notes for evaluation; quantized for sheet music
     refined_notes = [(n.onset, n.offset, n.pitch_hz) for n in current]
+    quantized = quantize_notes(current, bpm)
+    quantized_notes = [(n.onset, n.offset, n.pitch_hz) for n in quantized]
 
     return {
-        'notes': refined_notes,
+        'notes': refined_notes,           # use for evaluation metrics
+        'notes_quantized': quantized_notes,  # use for sheet music / frontend
         'notes_obj': current,
         'history': history,
         'bpm': bpm,

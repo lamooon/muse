@@ -323,6 +323,18 @@ def frames_to_notes(onset_probs, frame_probs, pitch_preds,
     return notes
 
 
+def get_note_confidences(notes, pitch_max_probs, fps):
+    """Return mean max-pitch-probability for each note's frame span."""
+    confs = []
+    for (onset, offset, _) in notes:
+        start_f = int(onset * fps)
+        end_f = int(offset * fps)
+        start_f = max(0, min(start_f, len(pitch_max_probs) - 1))
+        end_f = max(start_f + 1, min(end_f, len(pitch_max_probs)))
+        confs.append(float(np.mean(pitch_max_probs[start_f:end_f])))
+    return confs
+
+
 def gt_frames_to_notes(onset_targets, frame_targets, pitch_targets,
                        num_frames, fps, min_pitch=21):
     """
@@ -525,6 +537,7 @@ def evaluate(model, loader, criterion, cfg, device, note_level=False, per_datase
     # For note-level metrics
     all_note_pred = []
     all_note_ref = []
+    all_note_conf = []  # per-note pitch confidence (for AbS gating)
     fps = cfg.sample_rate // cfg.hop_length
     min_pitch = 21
 
@@ -605,6 +618,7 @@ def evaluate(model, loader, criterion, cfg, device, note_level=False, per_datase
             onset_probs_np = torch.sigmoid(onset_out.squeeze(-1)).cpu().numpy()
             frame_probs_np = torch.sigmoid(frame_out.squeeze(-1)).cpu().numpy()
             pitch_preds_np = pitch_out.argmax(dim=-1).cpu().numpy()
+            pitch_conf_np = torch.softmax(pitch_out, dim=-1).max(dim=-1).values.cpu().numpy()
 
             B = onset_t.shape[0]
             for b in range(B):
@@ -619,6 +633,7 @@ def evaluate(model, loader, criterion, cfg, device, note_level=False, per_datase
                 )
                 all_note_pred.append(pred_notes)
                 all_note_ref.append(ref_notes)
+                all_note_conf.append(get_note_confidences(pred_notes, pitch_conf_np[b, :L], fps))
 
                 if per_dataset:
                     src = sources[b]
@@ -654,10 +669,11 @@ def evaluate(model, loader, criterion, cfg, device, note_level=False, per_datase
 
         metrics['per_dataset'] = ds_results
 
-    # Return note predictions for AbS refinement
+    # Return note predictions and confidences for AbS refinement
     if note_level:
         metrics['_note_pred'] = all_note_pred
         metrics['_note_ref'] = all_note_ref
+        metrics['_note_conf'] = all_note_conf
 
     return metrics
 
@@ -823,6 +839,7 @@ def main():
         # Analysis-by-Synthesis refinement
         all_note_pred = metrics.get('_note_pred', [])
         all_note_ref = metrics.get('_note_ref', [])
+        all_note_conf = metrics.get('_note_conf', [])
         if cfg.refine and all_note_pred:
             print("\n=== Analysis-by-Synthesis Refinement ===")
             try:
@@ -855,10 +872,12 @@ def main():
                         audio_np, _ = librosa.load(entry['_audio_path'],
                                                    sr=cfg.sample_rate, mono=True)
 
+                        note_confs = all_note_conf[i] if i < len(all_note_conf) else None
                         result = refine_transcription(
                             pred, audio_np, sr=cfg.sample_rate,
                             bpm=cfg.refine_bpm,
                             max_iterations=cfg.refine_iter,
+                            note_confidences=note_confs,
                             verbose=(i < 3),
                         )
                         refined_pred.append(result['notes'])

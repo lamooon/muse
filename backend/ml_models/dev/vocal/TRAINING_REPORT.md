@@ -272,8 +272,67 @@ V6 trained at 100fps (9 epochs, early stop). Eval had hop_length mismatch (evalu
 - MIR-ST500 note F1 ≥ 0.89
 - MedleyDB note F1 ≥ 0.65
 
-### Results
-_Pending — run `sbatch run_v8.sh` on GPU farm._
+### Results (v8.1 — 2026-03-17)
+
+Trained 40 epochs, 100fps, 5s segments. Best model selected by val note F1.
+
+#### Overall (test split)
+| Metric | Before AbS | After AbS | Delta |
+|--------|-----------|-----------|-------|
+| note_f1 | **0.7086** | 0.6981 | -0.0104 |
+| note_precision | 0.8689 | 0.8432 | -0.0257 |
+| note_recall | 0.7153 | 0.7085 | -0.0068 |
+| onset_f1 (frame-level) | 0.2206 | — | — |
+| frame_f1 | 0.6798 | — | — |
+| frame_precision | 0.5305 | — | — |
+| frame_recall | 0.9462 | — | — |
+
+> **Note on onset_f1 vs note_f1**: `onset_f1` here is the model's frame-level onset head accuracy (exact frame match — very strict). `note_f1` is MIREX note evaluation (onset ±50ms + pitch ±50 cents). These are different metrics. The low onset_f1 (0.22) does not reflect transcription quality — notes are reconstructed mainly from frame+pitch detection, not the onset head. Use note_f1 as the primary metric.
+
+#### Per-Dataset
+| Dataset | note_f1 | note_precision | note_recall | onset_f1 | frame_f1 | pitch_accuracy |
+|---------|---------|---------------|-------------|----------|----------|----------------|
+| MIR-ST500 | **0.8978** | 0.9772 | 0.9029 | 0.3294 | 0.6260 | 0.7655 |
+| DALI | 0.6788 | 0.8527 | 0.6860 | 0.1902 | 0.6824 | 0.5999 |
+| MedleyDB | 0.5929 | 0.7500 | 0.5867 | 0.2333 | 0.7199 | 0.2511 |
+
+#### Key observations
+- MedleyDB pitch_accuracy=0.2511 vs MIR-ST500 0.7655 — pitch head struggles on MedleyDB despite vocal stems (more complex vocal style / melisma)
+- frame_recall=0.9462 >> frame_precision=0.5305 — model over-detects voiced frames
+- AbS degraded performance for 2nd consecutive version (v7: -0.004, v8.1: -0.0104)
+
+#### v8.1 checkpoint
+Uploaded to HF: `checkpoints/v8/best.pt` (1.53 GB)
+
+---
+
+## v8.2 — AbS Fixes (pending)
+
+### Problem analysis
+AbS consistently regresses. Root causes identified:
+
+1. **Quantization before AbS** — `quantize_notes` was applied at the start of `refine_transcription`, snapping onsets to a musical grid before the refinement loop. Vocals are freely sung (not grid-aligned), so quantization immediately corrupts the model's onset predictions. Fix: move quantize to *after* AbS; return `notes_quantized` separately for sheet music rendering.
+
+2. **Original features recomputed O(iter × notes × candidates) times** — `chroma_cqt` (the slowest call) was recomputed inside every single candidate evaluation. For 583 test tracks × 3 notes × 8 candidates × 5 iters, this was ~70,000 chroma_cqt calls. Fix: pre-compute `orig_mel_db`, `orig_onset`, `orig_chroma` once per track and pass as cache params.
+
+3. **No confidence gating** — AbS tried to "fix" every note including ones the model was already confident about (precision=0.87, most detected notes are correct). Fix: skip notes where softmax max-confidence ≥ 0.85 (use model's own uncertainty as the AbS trigger).
+
+4. **Timing perturbations for non-quantized audio** — ±16th/8th grid step shifts are only sensible for quantized audio. Vocals aren't. Fix: `timing_perturbations=False` by default.
+
+### Changes implemented (2026-03-17)
+- `src/refine.py`: pre-compute original features, remove quantize from loop start, confidence gating, timing_perturbations flag, `max_iterations` default 3→ was 5, return `notes_quantized`
+- `train.py`: extract per-note pitch confidence from softmax, pass to `refine_transcription`
+
+### Expected speedup
+- Pre-computing chroma_cqt: ~100x reduction in chroma calls
+- Confidence gating (~70% of notes skipped): ~3x fewer note evaluations
+- Timing perturbations off: 14→4 candidates per note = 3.5x
+- Iterations 5→3: 1.67x
+- **Estimated total: ~8-10h AbS → ~30-60 min**
+
+### Targets
+- AbS delta note_f1 ≥ 0.000 (stop regressing; any positive delta is a win)
+- Overall note_f1 ≥ 0.72
 
 ---
 
@@ -321,11 +380,11 @@ mir_eval tolerances: 50ms onset, 50 cents pitch.
 
 #### Results by Version
 
-| Version | fps | Note F1 (before) | Note F1 (after) | Onset F1 (before) | Onset F1 (after) | Pitch Acc (before) | Pitch Acc (after) |
-|---------|-----|-----------------|----------------|------------------|-----------------|-------------------|------------------|
-| v5 best | 50 | — | — | — | — | — | — |
-| v6 | 100 | — | — | — | — | — | — |
-| ... | ... | — | — | — | — | — | — |
+| Version | fps | Note F1 (before) | Note F1 (after) | Delta | Notes |
+|---------|-----|-----------------|----------------|-------|-------|
+| v7 | 100 | 0.687 | 0.683 | -0.004 | baseline AbS run |
+| v8.1 | 100 | 0.7086 | 0.6981 | -0.0104 | AbS regressed; root causes fixed in v8.2 |
+| v8.2 | 100 | — | — | — | pending |
 
 Per-dataset (MIR-ST500 / DALI / MedleyDB) deltas: fill separately after each run.
 

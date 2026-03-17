@@ -14,15 +14,18 @@ WORKDIR /app
 
 # Install Python dependencies
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt huggingface_hub
 
 # Copy application code
 COPY . .
 
+# Download model weights from HuggingFace at build time
+RUN python download_weights.py
+
 # Create media directory for job outputs
 RUN mkdir -p /app/media/jobs
 
-# Run migrations and collect static files
+# Run migrations
 RUN python manage.py migrate --run-syncdb
 
 EXPOSE 8000

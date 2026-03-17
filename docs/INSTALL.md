@@ -5,48 +5,27 @@
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/) (includes Docker Compose)
 - ~10 GB free disk space (for Docker images + ML model weights)
 
-## 1. Clone the repository
+## Setup
 
 ```bash
 git clone https://github.com/lamooon/muse.git
 cd muse
-```
-
-## 2. Download ML model weights
-
-The model weights are too large for GitHub and must be downloaded separately.
-Place them in `backend/ml_models/weights/`:
-
-```
-backend/ml_models/weights/
-├── bass_v2.pth              (~1.4 GB)
-├── drums.safetensors        (~362 MB)
-└── best_onset_f1_metadata.pth  (~4 KB)
-```
-
-> Ask the project maintainer for the download link if you don't have the weights.
-
-## 3. Build and run
-
-```bash
 docker compose up --build
 ```
 
-This will:
-- Build the backend (Django + audio processing libraries)
-- Build the frontend (Next.js)
-- Start both services
+That's it. The first build takes a while (~15-20 min) because it:
+- Installs PyTorch, Demucs, and audio processing libraries
+- Downloads ML model weights (~1.8 GB) from [HuggingFace](https://huggingface.co/lamooon/muse-weights)
 
-The first build takes a while (~10-15 min) since it installs PyTorch, Demucs, and other ML dependencies. Subsequent starts are fast.
+Subsequent starts are fast since everything is cached.
 
-## 4. Open the app
+## Usage
 
-- **Frontend**: http://localhost:3000
-- **Backend API**: http://localhost:8000
+Once running, open **http://localhost:3000**.
 
 Upload an audio file (MP3, WAV, FLAC, M4A, or OGG) and the app will separate it into stems and transcribe each one to sheet music.
 
-## Stopping the app
+## Stopping
 
 ```bash
 docker compose down
@@ -66,13 +45,3 @@ ports:
 ### Out of memory
 
 Audio processing is memory-intensive. Make sure Docker Desktop has at least **4 GB RAM** allocated (Settings > Resources).
-
-### Weights not found
-
-If transcription fails with model loading errors, verify that the weights directory is populated:
-
-```bash
-ls -lh backend/ml_models/weights/
-```
-
-You should see `bass_v2.pth`, `drums.safetensors`, and `best_onset_f1_metadata.pth`.

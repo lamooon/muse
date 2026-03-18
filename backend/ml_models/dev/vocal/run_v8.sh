@@ -27,8 +27,8 @@ conda activate bass
 pip install mir_eval --quiet 2>/dev/null
 ulimit -n 65536
 
-LOG_FILE="improvements/v8.1_$(date +%Y%m%d_%H%M%S).log"
-mkdir -p improvements outputs/v8
+LOG_FILE="debugs/v8.1_$(date +%Y%m%d_%H%M%S).log"
+mkdir -p debugs outputs/v8
 
 echo "=== V8.1 Training — $(date) ===" | tee -a "$LOG_FILE"
 
@@ -146,6 +146,18 @@ for fname in ['best.pt', 'config.json', 'training_log.jsonl']:
             repo_type='dataset',
         )
         print(f'  Done: checkpoints/v8/{fname}')
+
+log_file = '$LOG_FILE'
+if os.path.exists(log_file):
+    log_name = os.path.basename(log_file)
+    print(f'Uploading {log_name}...')
+    api.upload_file(
+        path_or_fileobj=log_file,
+        path_in_repo=f'logs/v8/{log_name}',
+        repo_id=repo,
+        repo_type='dataset',
+    )
+    print(f'  Done: logs/v8/{log_name}')
 print('v8 uploaded.')
 " >> "$LOG_FILE" 2>&1
 else

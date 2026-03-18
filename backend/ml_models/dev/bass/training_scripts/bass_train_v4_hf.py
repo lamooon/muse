@@ -2,13 +2,13 @@
 """
 bass_train_v4_hf.py — Bass Transcription V4 with HuggingFace Streaming
 =======================================================================
-Based on bass_train_v4.py with the following additions:
-  - Streams Slakh2100 data from HuggingFace (schismaudio/slakh2100)
-  - Builds and caches a bass stem manifest
-  - No need to download 105GB+ locally
+Data sources (all from HuggingFace, ~25GB cached total):
+  1. DreamyWanderer/Slakh2100-FLAC-Redux-Reduced — 1289 tracks, mix+MIDI
+  2. lamooon/u3571824-fyp-backup/bass_dataset_v4/IDMT — 17 isolated bass tracks
+  3. lamooon/u3571824-fyp-backup/bass_dataset_v4/augmented — 45 FL Studio stems
 
 Usage:
-    # Stream from HF (first run builds manifest, ~5-10 min)
+    # HF streaming (first run builds manifest, ~5-10 min)
     python bass_train_v4_hf.py
 
     # Use local Slakh data (backward compatible)
@@ -20,6 +20,7 @@ Usage:
 
 import os
 import sys
+import re
 import glob
 import json
 import math
@@ -28,6 +29,7 @@ import random
 import argparse
 import logging
 import warnings
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import List, Tuple, Optional, Dict, Any
 
@@ -54,6 +56,12 @@ from sklearn.metrics import f1_score, precision_score, recall_score
 from huggingface_hub import hf_hub_download, list_repo_tree
 
 warnings.filterwarnings("ignore")
+
+# ============================================================
+# HuggingFace repos
+# ============================================================
+BACKUP_REPO = "lamooon/u3571824-fyp-backup"   # IDMT + augmented stems
+DREAMY_REPO = "DreamyWanderer/Slakh2100-FLAC-Redux-Reduced"  # Slakh MIDI source
 
 logging.basicConfig(
     level=logging.INFO,
@@ -119,9 +127,13 @@ class Config:
     VAL_SPLITS: Tuple[str, ...] = ("validation",)
     TEST_SPLITS: Tuple[str, ...] = ("test",)
 
-    # Data — HuggingFace
+    # Data — HuggingFace (Slakh source)
     HF_REPO: str = "DreamyWanderer/Slakh2100-FLAC-Redux-Reduced"
     HF_CACHE_DIR: Optional[str] = None
+
+    # Additional data sources (always enabled when HF mode)
+    USE_IDMT: bool = True
+    USE_AUGMENTED: bool = True
 
     # Output
     OUTPUT_DIR: str = "./output_bass_v4"
@@ -312,6 +324,119 @@ def _find_bass_stems_local(
 
 
 # ============================================================
+# 3b. IDMT MANIFEST (isolated bass, note-level XML annotations)
+# ============================================================
+
+def _build_idmt_manifest(cache_dir: Optional[str] = None) -> List[Dict[str, Any]]:
+    """
+    Build manifest for IDMT-SMT-BASS from HF backup.
+    Each entry pairs an isolated bass WAV with its XML annotation.
+    """
+    manifest = []
+    try:
+        entries = list(list_repo_tree(
+            BACKUP_REPO,
+            path_in_repo="bass_dataset_v4/IDMT/annotation",
+            repo_type="dataset",
+            recursive=False,
+        ))
+    except Exception as e:
+        logger.warning(f"Could not list IDMT annotations: {e}")
+        return manifest
+
+    for entry in entries:
+        path = entry.path if hasattr(entry, "path") else str(entry)
+        if not path.endswith(".xml"):
+            continue
+        basename = os.path.basename(path).replace(".xml", "")
+        audio_path = f"bass_dataset_v4/IDMT/audio/{basename}.wav"
+        manifest.append({
+            "repo_id": BACKUP_REPO,
+            "split": "train",
+            "track": basename,
+            "stem_id": "idmt",
+            "audio_path": audio_path,
+            "midi_path": path,
+            "annotation_type": "idmt_xml",
+            "duration_estimate": 30.0,
+        })
+
+    logger.info(f"IDMT manifest: {len(manifest)} tracks")
+    return manifest
+
+
+# ============================================================
+# 3c. AUGMENTED MANIFEST (FL Studio stems + Slakh MIDI)
+# ============================================================
+
+def _build_augmented_manifest(cache_dir: Optional[str] = None) -> List[Dict[str, Any]]:
+    """
+    Build manifest for FL Studio augmented stems from HF backup.
+    Audio from backup repo; MIDI from DreamyWanderer (filter GM 32-39).
+    Includes Scarbee MM, cello (treated as bass), and synthetic bass.
+    """
+    manifest = []
+    try:
+        entries = list(list_repo_tree(
+            BACKUP_REPO,
+            path_in_repo="bass_dataset_v4/augmented",
+            repo_type="dataset",
+            recursive=False,
+        ))
+    except Exception as e:
+        logger.warning(f"Could not list augmented files: {e}")
+        return manifest
+
+    midi_cache: Dict[str, Optional[str]] = {}  # track_name -> DreamyWanderer MIDI path
+
+    for entry in entries:
+        path = entry.path if hasattr(entry, "path") else str(entry)
+        if not path.endswith(".wav"):
+            continue
+        fname = os.path.basename(path)
+        m = re.match(r"^(\d+)\s*[-\u2013]", fname)
+        if not m:
+            continue
+        n = int(m.group(1))
+        track_name = f"Track{n:05d}"
+
+        # Locate MIDI in DreamyWanderer (check each split once)
+        if track_name not in midi_cache:
+            midi_cache[track_name] = None
+            for split in ("train", "validation", "test"):
+                midi_hf = f"data/{split}/{track_name}/all_src.mid"
+                try:
+                    hf_hub_download(
+                        repo_id=DREAMY_REPO,
+                        filename=midi_hf,
+                        repo_type="dataset",
+                        cache_dir=cache_dir,
+                    )
+                    midi_cache[track_name] = midi_hf
+                    break
+                except Exception:
+                    continue
+
+        if midi_cache[track_name] is None:
+            logger.warning(f"No MIDI found for augmented {fname}, skipping")
+            continue
+
+        manifest.append({
+            "repo_id": BACKUP_REPO,
+            "split": "train",
+            "track": track_name,
+            "stem_id": "augmented",   # sentinel: filter bass from all_src.mid
+            "audio_path": path,
+            "midi_path": midi_cache[track_name],
+            "midi_repo_id": DREAMY_REPO,
+            "duration_estimate": 120.0,
+        })
+
+    logger.info(f"Augmented manifest: {len(manifest)} stems")
+    return manifest
+
+
+# ============================================================
 # 4. HCQT COMPUTATION
 # ============================================================
 
@@ -396,19 +521,19 @@ class BassChunkDataset(Dataset):
         Returns: (waveform_mono, pretty_midi_obj, sample_rate)
         """
         if entry["repo_id"] == "local":
-            # Local file access
             audio_path = entry["audio_path"]
             midi_path = entry["midi_path"]
         else:
-            # Download from HuggingFace (cached automatically)
             audio_path = hf_hub_download(
                 repo_id=entry["repo_id"],
                 filename=entry["audio_path"],
                 repo_type="dataset",
                 cache_dir=self.config.HF_CACHE_DIR,
             )
+            # MIDI may come from a different repo (e.g. augmented stems use DreamyWanderer)
+            midi_repo = entry.get("midi_repo_id", entry["repo_id"])
             midi_path = hf_hub_download(
-                repo_id=entry["repo_id"],
+                repo_id=midi_repo,
                 filename=entry["midi_path"],
                 repo_type="dataset",
                 cache_dir=self.config.HF_CACHE_DIR,
@@ -416,21 +541,41 @@ class BassChunkDataset(Dataset):
 
         # Read audio
         audio, sr = sf.read(audio_path)
-
-        # Convert to mono if stereo
         if audio.ndim > 1:
             audio = audio.mean(axis=1)
 
-        # Load MIDI — if combined (all_src.mid), filter to bass programs only
-        midi_full = pretty_midi.PrettyMIDI(midi_path)
-        if entry.get("stem_id") == "all_src":
-            bass_programs = set(range(32, 40))  # GM bass: 32-39
+        # Load annotations based on type
+        annotation_type = entry.get("annotation_type", "midi")
+
+        if annotation_type == "idmt_xml":
+            # IDMT-SMT-BASS: note-level XML with <pitch>, <onsetSec>, <offsetSec>
+            tree = ET.parse(midi_path)
             midi = pretty_midi.PrettyMIDI()
-            for inst in midi_full.instruments:
-                if inst.program in bass_programs and not inst.is_drum:
-                    midi.instruments.append(inst)
+            inst = pretty_midi.Instrument(program=34)  # Electric Bass (finger)
+            for note_elem in tree.findall(".//Note"):
+                try:
+                    pitch = int(note_elem.find("pitch").text)
+                    onset = float(note_elem.find("onsetSec").text)
+                    offset = float(note_elem.find("offsetSec").text)
+                    offset = max(offset, onset + 0.05)  # guard zero-length notes
+                    inst.notes.append(
+                        pretty_midi.Note(velocity=80, pitch=pitch, start=onset, end=offset)
+                    )
+                except Exception:
+                    continue
+            midi.instruments.append(inst)
         else:
-            midi = midi_full
+            # Standard MIDI — filter to bass if combined (all_src / augmented)
+            midi_full = pretty_midi.PrettyMIDI(midi_path)
+            stem_id = entry.get("stem_id", "")
+            if stem_id in ("all_src", "augmented"):
+                bass_programs = set(range(32, 40))  # GM bass: 32-39
+                midi = pretty_midi.PrettyMIDI()
+                for inst in midi_full.instruments:
+                    if inst.program in bass_programs and not inst.is_drum:
+                        midi.instruments.append(inst)
+            else:
+                midi = midi_full
 
         return audio, midi, sr
 
@@ -918,6 +1063,19 @@ def train(config: Config, args):
             cache_dir=config.HF_CACHE_DIR,
             force_rebuild=args.rebuild_manifest,
         )
+
+        # Add IDMT isolated bass tracks (train only — too few for val split)
+        if config.USE_IDMT:
+            idmt = _build_idmt_manifest(cache_dir=config.HF_CACHE_DIR)
+            train_manifest = train_manifest + idmt
+            logger.info(f"IDMT added: {len(idmt)} tracks → train total {len(train_manifest)}")
+
+        # Add FL Studio augmented stems (train only)
+        if config.USE_AUGMENTED:
+            aug = _build_augmented_manifest(cache_dir=config.HF_CACHE_DIR)
+            train_manifest = train_manifest + aug
+            logger.info(f"Augmented added: {len(aug)} stems → train total {len(train_manifest)}")
+
     else:
         logger.info(f"Mode: Local data from {config.SLAKH_ROOT}")
         train_manifest = _find_bass_stems_local(
@@ -930,6 +1088,10 @@ def train(config: Config, args):
     if len(train_manifest) == 0:
         logger.error("No training data found! Check --slakh_root or HF repo.")
         sys.exit(1)
+
+    logger.info(
+        f"Final dataset — Train: {len(train_manifest)}, Val: {len(val_manifest)}"
+    )
 
     # ---- Datasets & Loaders ----
     train_dataset = BassChunkDataset(train_manifest, config, is_validation=False)
@@ -1187,9 +1349,11 @@ if __name__ == "__main__":
     parser.add_argument(
         "--hf_repo",
         type=str,
-        default="schismaudio/slakh2100",
-        help="HuggingFace dataset repo ID (default: schismaudio/slakh2100)",
+        default="DreamyWanderer/Slakh2100-FLAC-Redux-Reduced",
+        help="HuggingFace Slakh repo (default: DreamyWanderer/Slakh2100-FLAC-Redux-Reduced)",
     )
+    parser.add_argument("--no_idmt", action="store_true", help="Disable IDMT data source")
+    parser.add_argument("--no_aug", action="store_true", help="Disable augmented data source")
     parser.add_argument(
         "--hf_cache_dir",
         type=str,
@@ -1254,6 +1418,8 @@ if __name__ == "__main__":
     config.HIDDEN_DIM = args.hidden_dim
     config.N_TRANSFORMER_LAYERS = args.n_layers
     config.USE_HCQT = not args.no_hcqt
+    config.USE_IDMT = not args.no_idmt
+    config.USE_AUGMENTED = not args.no_aug
 
     # Log config
     logger.info("=" * 70)

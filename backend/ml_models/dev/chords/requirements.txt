@@ -1,0 +1,24 @@
+# Core ML
+torch>=2.0
+torchaudio>=2.0
+
+# Audio processing
+soundfile>=0.12
+
+# Scientific computing
+numpy>=1.24
+scipy>=1.10
+
+# Data / config
+pyyaml>=6.0
+
+# Evaluation
+mir_eval>=0.7
+
+# MERT / HuggingFace
+transformers>=4.30
+huggingface_hub>=0.20
+
+# Utilities
+tqdm>=4.65
+matplotlib>=3.7

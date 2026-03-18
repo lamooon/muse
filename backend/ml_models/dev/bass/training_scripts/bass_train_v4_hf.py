@@ -120,7 +120,7 @@ class Config:
     TEST_SPLITS: Tuple[str, ...] = ("test",)
 
     # Data — HuggingFace
-    HF_REPO: str = "schismaudio/slakh2100"
+    HF_REPO: str = "DreamyWanderer/Slakh2100-FLAC-Redux-Reduced"
     HF_CACHE_DIR: Optional[str] = None
 
     # Output
@@ -156,16 +156,15 @@ def build_manifest(
     force_rebuild: bool = False,
 ) -> List[Dict[str, Any]]:
     """
-    Build a manifest of bass stems from the Slakh2100 dataset on HuggingFace.
+    Build a manifest of bass tracks from DreamyWanderer/Slakh2100-FLAC-Redux-Reduced.
 
-    Each entry contains:
-        - repo_id: HF dataset repo
-        - split: train / validation / test
-        - track: e.g. "Track00001"
-        - stem_id: e.g. "S00"
-        - audio_path: relative path in repo  (slakh2100_flac_redux/{split}/{track}/stems/{stem_id}.flac)
-        - midi_path: relative path in repo   (slakh2100_flac_redux/{split}/{track}/MIDI/{stem_id}.mid)
-        - duration_estimate: estimated duration in seconds (from metadata or default)
+    Dataset structure:
+        data/{split}/Track00001/mix.flac        — full mix audio
+        data/{split}/Track00001/all_src.mid     — combined MIDI (all instruments)
+
+    Each manifest entry uses the full mix audio and combined MIDI.
+    Bass tracks are extracted from all_src.mid at load time by filtering
+    General MIDI program numbers 32-39 (bass instruments).
 
     The manifest is cached to {output_dir}/slakh_bass_manifest.json.
     """
@@ -176,22 +175,23 @@ def build_manifest(
         logger.info(f"Loading cached manifest from {manifest_path}")
         with open(manifest_path, "r") as f:
             manifest = json.load(f)
-        logger.info(f"Manifest: {len(manifest)} bass stems across {len(splits)} splits")
-        return manifest
+        if len(manifest) == 0:
+            logger.warning("Cached manifest is empty — forcing rebuild.")
+        else:
+            logger.info(f"Manifest: {len(manifest)} tracks across {len(splits)} splits")
+            return manifest
 
     logger.info(f"Building bass manifest from HuggingFace: {repo_id}")
     logger.info(f"Splits: {splits}")
-    logger.info("This may take 5-10 minutes on first run...")
+    logger.info("Scanning track list (fast — no per-file probing)...")
 
     manifest = []
 
     for split in splits:
-        split_prefix = f"slakh2100_flac_redux/{split}/"
+        split_prefix = f"data/{split}"
         logger.info(f"Scanning split: {split} ...")
 
-        # Discover track directories by listing repo tree
-        # We look for metadata.yaml files to identify tracks
-        track_dirs = set()
+        track_names = []
         try:
             for entry in list_repo_tree(
                 repo_id,
@@ -199,80 +199,32 @@ def build_manifest(
                 repo_type="dataset",
                 recursive=False,
             ):
-                name = entry.rfilename if hasattr(entry, "rfilename") else str(entry)
-                # entry is a directory-like path e.g. "Track00001"
-                basename = name.split("/")[-1] if "/" in name else name
+                path = entry.path if hasattr(entry, "path") else str(entry)
+                basename = path.split("/")[-1]
                 if basename.startswith("Track"):
-                    track_dirs.add(basename)
+                    track_names.append(basename)
         except Exception as e:
             logger.warning(f"Error listing {split_prefix}: {e}")
-            # Fallback: try known track range
-            logger.info("Falling back to scanning Track00001-Track02100...")
-            for i in range(1, 2101):
-                track_dirs.add(f"Track{i:05d}")
+            continue
 
-        logger.info(f"  Found {len(track_dirs)} potential tracks in {split}")
+        logger.info(f"  Found {len(track_names)} tracks in {split}")
 
-        for track_name in tqdm(sorted(track_dirs), desc=f"  {split}", leave=False):
-            meta_rel = f"slakh2100_flac_redux/{split}/{track_name}/metadata.yaml"
+        for track_name in sorted(track_names):
+            audio_rel = f"data/{split}/{track_name}/mix.flac"
+            midi_rel = f"data/{split}/{track_name}/all_src.mid"
 
-            try:
-                meta_local = hf_hub_download(
-                    repo_id=repo_id,
-                    filename=meta_rel,
-                    repo_type="dataset",
-                    cache_dir=cache_dir,
-                )
-            except Exception:
-                # Track might not exist or have no metadata
-                continue
-
-            try:
-                with open(meta_local, "r") as f:
-                    metadata = yaml.safe_load(f)
-            except Exception as e:
-                logger.warning(f"Error reading metadata for {track_name}: {e}")
-                continue
-
-            if "stems" not in metadata:
-                continue
-
-            # Estimate duration from metadata if available
-            duration_est = metadata.get("audio_duration", metadata.get("duration", 120.0))
-
-            for stem_name, stem_data in metadata["stems"].items():
-                inst_class = stem_data.get("inst_class", "").lower()
-                program_num = stem_data.get("program_num", -1)
-
-                is_bass = (
-                    inst_class == "bass"
-                    or (isinstance(program_num, int) and 32 <= program_num <= 39)
-                )
-
-                if not is_bass:
-                    continue
-
-                # Check if audio is marked as not present
-                if stem_data.get("audio_rendered", True) is False:
-                    continue
-                if stem_data.get("midi_saved", True) is False:
-                    continue
-
-                audio_rel = f"slakh2100_flac_redux/{split}/{track_name}/stems/{stem_name}.flac"
-                midi_rel = f"slakh2100_flac_redux/{split}/{track_name}/MIDI/{stem_name}.mid"
-
-                manifest.append({
-                    "repo_id": repo_id,
-                    "split": split,
-                    "track": track_name,
-                    "stem_id": stem_name,
-                    "audio_path": audio_rel,
-                    "midi_path": midi_rel,
-                    "duration_estimate": float(duration_est),
-                })
+            manifest.append({
+                "repo_id": repo_id,
+                "split": split,
+                "track": track_name,
+                "stem_id": "all_src",        # sentinel: load bass from combined MIDI
+                "audio_path": audio_rel,
+                "midi_path": midi_rel,
+                "duration_estimate": 120.0,  # default; refined if audio is cached
+            })
 
         split_count = sum(1 for m in manifest if m["split"] == split)
-        logger.info(f"  {split}: {split_count} bass stems found")
+        logger.info(f"  {split}: {split_count} tracks added to manifest")
 
     # Save manifest
     with open(manifest_path, "w") as f:
@@ -469,8 +421,16 @@ class BassChunkDataset(Dataset):
         if audio.ndim > 1:
             audio = audio.mean(axis=1)
 
-        # Load MIDI
-        midi = pretty_midi.PrettyMIDI(midi_path)
+        # Load MIDI — if combined (all_src.mid), filter to bass programs only
+        midi_full = pretty_midi.PrettyMIDI(midi_path)
+        if entry.get("stem_id") == "all_src":
+            bass_programs = set(range(32, 40))  # GM bass: 32-39
+            midi = pretty_midi.PrettyMIDI()
+            for inst in midi_full.instruments:
+                if inst.program in bass_programs and not inst.is_drum:
+                    midi.instruments.append(inst)
+        else:
+            midi = midi_full
 
         return audio, midi, sr
 

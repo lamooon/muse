@@ -38,6 +38,9 @@ echo "════════════════════════�
 echo "=== Phase 1: Bass V4 Training ===" | tee -a "$LOG_FILE"
 echo "════════════════════════════════════════════════" | tee -a "$LOG_FILE"
 
+# Delete stale/empty manifest so first run rebuilds it for the correct dataset
+rm -f checkpoints_v4/slakh_bass_manifest.json
+
 MAX_RESTARTS=10
 for i in $(seq 1 $MAX_RESTARTS); do
     echo "" >> "$LOG_FILE"
@@ -51,7 +54,7 @@ for i in $(seq 1 $MAX_RESTARTS); do
     fi
 
     python training_scripts/bass_train_v4_hf.py \
-        --hf_repo schismaudio/slakh2100 \
+        --hf_repo DreamyWanderer/Slakh2100-FLAC-Redux-Reduced \
         --output_dir checkpoints_v4 \
         --epochs 50 \
         --batch_size 8 \

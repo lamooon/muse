@@ -620,6 +620,22 @@ def evaluate(model, loader, criterion, cfg, device, note_level=False, per_datase
             pitch_preds_np = pitch_out.argmax(dim=-1).cpu().numpy()
             pitch_conf_np = torch.softmax(pitch_out, dim=-1).max(dim=-1).values.cpu().numpy()
 
+            # Median-filter pitch within voiced regions to suppress spurious
+            # single-frame semitone jumps (mirrors CREPE's Viterbi smoothing).
+            # Kernel=5 @ 50fps = 100ms window — large enough to smooth noise,
+            # small enough to preserve real ornaments.
+            _k = 5
+            _half = _k // 2
+            for b in range(pitch_preds_np.shape[0]):
+                voiced_mask = frame_probs_np[b] > cfg.frame_threshold
+                seq = pitch_preds_np[b].astype(np.int32)
+                smoothed = seq.copy()
+                idxs = np.where(voiced_mask)[0]
+                for i in idxs:
+                    window = seq[max(0, i - _half): i + _half + 1]
+                    smoothed[i] = int(np.median(window))
+                pitch_preds_np[b] = smoothed
+
             B = onset_t.shape[0]
             for b in range(B):
                 L = lengths[b].item()

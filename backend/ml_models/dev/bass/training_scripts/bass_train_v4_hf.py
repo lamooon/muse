@@ -1,20 +1,30 @@
 #!/usr/bin/env python3
 """
-bass_train_v4_hf.py — Bass Transcription V4 with HuggingFace Streaming
-=======================================================================
-Data sources (all from HuggingFace, ~25GB cached total):
-  1. DreamyWanderer/Slakh2100-FLAC-Redux-Reduced — 1289 tracks, mix+MIDI
-  2. lamooon/u3571824-fyp-backup/bass_dataset_v4/IDMT — 17 isolated bass tracks
-  3. lamooon/u3571824-fyp-backup/bass_dataset_v4/augmented — 45 FL Studio stems
+bass_train_v4_hf.py — Bass Transcription V4 (MERT-330M + HCQT + Transformer)
+==============================================================================
+Data sources (all isolated bass stems — no mix audio):
+  1. lamooon/u3571824-fyp-backup/bass_dataset_v4/slakh_bass/
+       — 1710 isolated bass stems from Slakh2100 (train/val/test splits)
+       — Manifest: ../slakh_bass_manifest_local.json (built by slakh_bass_extract_upload.py)
+  2. lamooon/u3571824-fyp-backup/bass_dataset_v4/IDMT/
+       — 17 isolated bass tracks, note-level XML annotations
+  3. lamooon/u3571824-fyp-backup/bass_dataset_v4/augmented/
+       — 45 FL Studio stems (Scarbee MM, cello, synth bass × 15 Slakh tracks)
+
+CPU / GPU split:
+  Login node (CPU): run slakh_bass_extract_upload.py to upload data to HF.
+  GPU job (sbatch):  this script — reads from HF cache, trains model.
+  Both can run simultaneously: GPU training skips files not yet uploaded
+  (hf_hub_download raises exception → returns zero batch, training continues).
 
 Usage:
-    # HF streaming (first run builds manifest, ~5-10 min)
+    # Standard (reads manifest from ../slakh_bass_manifest_local.json)
     python bass_train_v4_hf.py
 
-    # Use local Slakh data (backward compatible)
+    # Use local Slakh directory (backward compatible)
     python bass_train_v4_hf.py --slakh_root /path/to/slakh2100_flac_redux
 
-    # Force rebuild manifest
+    # Force rebuild manifest from HF listing
     python bass_train_v4_hf.py --rebuild_manifest
 """
 
@@ -60,8 +70,11 @@ warnings.filterwarnings("ignore")
 # ============================================================
 # HuggingFace repos
 # ============================================================
-BACKUP_REPO = "lamooon/u3571824-fyp-backup"   # IDMT + augmented stems
-DREAMY_REPO = "DreamyWanderer/Slakh2100-FLAC-Redux-Reduced"  # Slakh MIDI source
+BACKUP_REPO = "lamooon/u3571824-fyp-backup"   # all bass data: slakh_bass/, IDMT/, augmented/
+
+# Manifest JSON produced by slakh_bass_extract_upload.py — lives one level up from training_scripts/
+_SCRIPT_DIR   = os.path.dirname(os.path.abspath(__file__))
+MANIFEST_JSON = os.path.join(_SCRIPT_DIR, "..", "slakh_bass_manifest_local.json")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -168,80 +181,65 @@ def build_manifest(
     force_rebuild: bool = False,
 ) -> List[Dict[str, Any]]:
     """
-    Build a manifest of bass tracks from DreamyWanderer/Slakh2100-FLAC-Redux-Reduced.
+    Build manifest of isolated bass stems from lamooon/u3571824-fyp-backup.
 
-    Dataset structure:
-        data/{split}/Track00001/mix.flac        — full mix audio
-        data/{split}/Track00001/all_src.mid     — combined MIDI (all instruments)
+    Primary source: ../slakh_bass_manifest_local.json (built by slakh_bass_extract_upload.py).
+    Each entry points to an isolated bass.flac + bass.mid in the backup repo.
 
-    Each manifest entry uses the full mix audio and combined MIDI.
-    Bass tracks are extracted from all_src.mid at load time by filtering
-    General MIDI program numbers 32-39 (bass instruments).
-
-    The manifest is cached to {output_dir}/slakh_bass_manifest.json.
+    Falls back to listing the HF backup repo directory if the JSON is missing.
     """
-    os.makedirs(output_dir, exist_ok=True)
-    manifest_path = os.path.join(output_dir, "slakh_bass_manifest.json")
+    # ── Try reading pre-built JSON manifest first ────────────────────────────
+    if os.path.exists(MANIFEST_JSON) and not force_rebuild:
+        logger.info(f"Loading Slakh bass manifest: {MANIFEST_JSON}")
+        with open(MANIFEST_JSON) as f:
+            entries = json.load(f)
 
-    if os.path.exists(manifest_path) and not force_rebuild:
-        logger.info(f"Loading cached manifest from {manifest_path}")
-        with open(manifest_path, "r") as f:
-            manifest = json.load(f)
-        if len(manifest) == 0:
-            logger.warning("Cached manifest is empty — forcing rebuild.")
-        else:
-            logger.info(f"Manifest: {len(manifest)} tracks across {len(splits)} splits")
-            return manifest
-
-    logger.info(f"Building bass manifest from HuggingFace: {repo_id}")
-    logger.info(f"Splits: {splits}")
-    logger.info("Scanning track list (fast — no per-file probing)...")
-
-    manifest = []
-
-    for split in splits:
-        split_prefix = f"data/{split}"
-        logger.info(f"Scanning split: {split} ...")
-
-        track_names = []
-        try:
-            for entry in list_repo_tree(
-                repo_id,
-                path_in_repo=split_prefix,
-                repo_type="dataset",
-                recursive=False,
-            ):
-                path = entry.path if hasattr(entry, "path") else str(entry)
-                basename = path.split("/")[-1]
-                if basename.startswith("Track"):
-                    track_names.append(basename)
-        except Exception as e:
-            logger.warning(f"Error listing {split_prefix}: {e}")
-            continue
-
-        logger.info(f"  Found {len(track_names)} tracks in {split}")
-
-        for track_name in sorted(track_names):
-            audio_rel = f"data/{split}/{track_name}/mix.flac"
-            midi_rel = f"data/{split}/{track_name}/all_src.mid"
-
+        manifest = []
+        for e in entries:
+            if e["split"] not in splits:
+                continue
             manifest.append({
-                "repo_id": repo_id,
-                "split": split,
-                "track": track_name,
-                "stem_id": "all_src",        # sentinel: load bass from combined MIDI
-                "audio_path": audio_rel,
-                "midi_path": midi_rel,
-                "duration_estimate": 120.0,  # default; refined if audio is cached
+                "repo_id": BACKUP_REPO,
+                "split": e["split"],
+                "track": e["track"],
+                "stem_id": e["stem_id"],
+                "audio_path": e["hf_audio"],   # bass_dataset_v4/slakh_bass/{split}/{track}/bass.flac
+                "midi_path": e["hf_midi"],     # bass_dataset_v4/slakh_bass/{split}/{track}/bass.mid
+                "duration_estimate": 120.0,
             })
 
-        split_count = sum(1 for m in manifest if m["split"] == split)
-        logger.info(f"  {split}: {split_count} tracks added to manifest")
+        logger.info(f"Manifest: {len(manifest)} isolated bass stems (splits={splits})")
+        return manifest
 
-    # Save manifest
-    with open(manifest_path, "w") as f:
-        json.dump(manifest, f, indent=2)
-    logger.info(f"Manifest saved: {manifest_path} ({len(manifest)} entries)")
+    # ── Fallback: list backup repo to find uploaded tracks ───────────────────
+    logger.info(f"Manifest JSON not found at {MANIFEST_JSON}. Scanning HF backup repo...")
+    manifest = []
+    for split in splits:
+        prefix = f"bass_dataset_v4/slakh_bass/{split}"
+        try:
+            entries = list(list_repo_tree(
+                BACKUP_REPO, path_in_repo=prefix, repo_type="dataset", recursive=False,
+            ))
+        except Exception as e:
+            logger.warning(f"Cannot list {prefix}: {e}")
+            continue
+
+        for entry in entries:
+            path = entry.path if hasattr(entry, "path") else str(entry)
+            track = path.split("/")[-1]
+            if not track.startswith("Track"):
+                continue
+            manifest.append({
+                "repo_id": BACKUP_REPO,
+                "split": split,
+                "track": track,
+                "stem_id": "bass",
+                "audio_path": f"{prefix}/{track}/bass.flac",
+                "midi_path": f"{prefix}/{track}/bass.mid",
+                "duration_estimate": 120.0,
+            })
+
+        logger.info(f"  {split}: {sum(1 for m in manifest if m['split'] == split)} tracks")
 
     return manifest
 
@@ -372,8 +370,10 @@ def _build_idmt_manifest(cache_dir: Optional[str] = None) -> List[Dict[str, Any]
 def _build_augmented_manifest(cache_dir: Optional[str] = None) -> List[Dict[str, Any]]:
     """
     Build manifest for FL Studio augmented stems from HF backup.
-    Audio from backup repo; MIDI from DreamyWanderer (filter GM 32-39).
-    Includes Scarbee MM, cello (treated as bass), and synthetic bass.
+    Audio: bass_dataset_v4/augmented/{N} - {Instrument}.wav
+    MIDI:  bass_dataset_v4/slakh_bass/train/Track{N:05d}/bass.mid
+           (isolated bass MIDI, same source as Slakh training data — tracks 1-15)
+    Instruments: Scarbee MM, cello (treated as bass), synthetic bass.
     """
     manifest = []
     try:
@@ -387,7 +387,7 @@ def _build_augmented_manifest(cache_dir: Optional[str] = None) -> List[Dict[str,
         logger.warning(f"Could not list augmented files: {e}")
         return manifest
 
-    midi_cache: Dict[str, Optional[str]] = {}  # track_name -> DreamyWanderer MIDI path
+    seen_tracks: set = set()
 
     for entry in entries:
         path = entry.path if hasattr(entry, "path") else str(entry)
@@ -400,39 +400,24 @@ def _build_augmented_manifest(cache_dir: Optional[str] = None) -> List[Dict[str,
         n = int(m.group(1))
         track_name = f"Track{n:05d}"
 
-        # Locate MIDI in DreamyWanderer (check each split once)
-        if track_name not in midi_cache:
-            midi_cache[track_name] = None
-            for split in ("train", "validation", "test"):
-                midi_hf = f"data/{split}/{track_name}/all_src.mid"
-                try:
-                    hf_hub_download(
-                        repo_id=DREAMY_REPO,
-                        filename=midi_hf,
-                        repo_type="dataset",
-                        cache_dir=cache_dir,
-                    )
-                    midi_cache[track_name] = midi_hf
-                    break
-                except Exception:
-                    continue
+        # MIDI comes from the uploaded isolated bass stem (same backup repo)
+        midi_hf = f"bass_dataset_v4/slakh_bass/train/{track_name}/bass.mid"
 
-        if midi_cache[track_name] is None:
-            logger.warning(f"No MIDI found for augmented {fname}, skipping")
-            continue
+        if track_name not in seen_tracks:
+            seen_tracks.add(track_name)
 
         manifest.append({
             "repo_id": BACKUP_REPO,
             "split": "train",
             "track": track_name,
-            "stem_id": "augmented",   # sentinel: filter bass from all_src.mid
+            "stem_id": "augmented",
             "audio_path": path,
-            "midi_path": midi_cache[track_name],
-            "midi_repo_id": DREAMY_REPO,
+            "midi_path": midi_hf,
+            "midi_repo_id": BACKUP_REPO,   # same repo, isolated bass MIDI
             "duration_estimate": 120.0,
         })
 
-    logger.info(f"Augmented manifest: {len(manifest)} stems")
+    logger.info(f"Augmented manifest: {len(manifest)} stems (tracks: {sorted(seen_tracks)})")
     return manifest
 
 
@@ -565,17 +550,8 @@ class BassChunkDataset(Dataset):
                     continue
             midi.instruments.append(inst)
         else:
-            # Standard MIDI — filter to bass if combined (all_src / augmented)
-            midi_full = pretty_midi.PrettyMIDI(midi_path)
-            stem_id = entry.get("stem_id", "")
-            if stem_id in ("all_src", "augmented"):
-                bass_programs = set(range(32, 40))  # GM bass: 32-39
-                midi = pretty_midi.PrettyMIDI()
-                for inst in midi_full.instruments:
-                    if inst.program in bass_programs and not inst.is_drum:
-                        midi.instruments.append(inst)
-            else:
-                midi = midi_full
+            # Standard MIDI — isolated bass stem, use as-is
+            midi = pretty_midi.PrettyMIDI(midi_path)
 
         return audio, midi, sr
 

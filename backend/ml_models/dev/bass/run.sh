@@ -5,15 +5,19 @@
 #SBATCH --time=24:00:00
 #SBATCH --mem=40G
 
-# run.sh — Bass V4 training (MERT-330M + Slakh from HF) → eval → AbS
+# run.sh — Bass V4 training (MERT-330M + isolated Slakh stems from HF) → eval → upload
 #
 # Usage:
-#   sbatch run.sh
+#   cd backend/ml_models/dev/bass && sbatch run.sh
+#
+# Before running: on the login node (CPU), pre-download data:
+#   python slakh_bass_extract_upload.py   (uploads Slakh bass stems to HF)
+# Both can run simultaneously — training skips files not yet uploaded.
 #
 # Expects:
 #   - conda env "bass" with: torch, torchaudio, transformers, huggingface_hub,
 #     pretty_midi, soundfile, librosa, mir_eval, pyyaml, scipy, numpy
-#   - HF_TOKEN env var set (if Slakh repo is private)
+#   - HF_TOKEN env var set (write access to lamooon/u3571824-fyp-backup)
 
 PROJECT_ROOT="${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 cd "$PROJECT_ROOT"

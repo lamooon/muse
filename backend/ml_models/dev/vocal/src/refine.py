@@ -337,123 +337,150 @@ def perturb_note_pitch_continuous(note: Note, deltas=None) -> List[Note]:
 # ─── Main Refinement Loop ────────────────────────────
 
 def refine_transcription(
-    notes: List[Tuple[float, float, float]],  # (onset_sec, offset_sec, pitch_hz)
+    notes: List[Tuple[float, float, float]],
     audio: np.ndarray,
     sr: int = 24000,
     bpm: Optional[float] = None,
     max_iterations: int = 3,
-    improvement_threshold: float = 0.5,
     note_confidences: Optional[List[float]] = None,
     confidence_threshold: float = 0.85,
-    timing_perturbations: bool = False,
+    scoring: str = 'harmonics',
     verbose: bool = True,
 ) -> dict:
     """
-    Analysis-by-Synthesis refinement loop.
+    Two-pass Analysis-by-Synthesis refinement:
+      Pass 1: Octave correction (+/-12 semitones)
+      Pass 2: Fine-tuning (+/-0.25, +/-0.5, +/-1.0 semitones)
 
     Args:
         notes: raw transcription as (onset, offset, pitch_hz) tuples
         audio: original audio signal
         sr: sample rate
         bpm: beats per minute (auto-detected if None)
-        max_iterations: maximum refinement iterations
-        improvement_threshold: minimum score improvement to continue
+        max_iterations: max iterations per pass
+        note_confidences: per-note softmax max (for gating)
+        confidence_threshold: skip notes above this confidence
+        scoring: 'harmonics' (new) or 'chroma' (legacy, for ablation)
         verbose: print progress
 
     Returns:
-        dict with 'notes' (refined), 'history' (scores per iteration),
-        'bpm', 'grid_levels'
+        dict with 'notes', 'notes_quantized', 'history', 'bpm', 'num_iterations'
     """
-    # Convert to Note objects
+    import librosa
+
     note_objs = [Note(onset=n[0], offset=n[1], pitch_hz=n[2],
-                      pitch_midi=hz_to_midi(n[2]))
+                      pitch_midi=hz_to_midi(n[2], quantize=False))
                  for n in notes]
 
     if not note_objs:
         return {'notes': [], 'history': [], 'bpm': bpm or 120.0}
 
-    # Estimate tempo
     if bpm is None:
         bpm_audio = estimate_tempo(audio, sr)
         bpm_notes = estimate_tempo_from_notes(note_objs)
         bpm = (bpm_audio + bpm_notes) / 2
         if verbose:
-            print(f"[AbS] Estimated BPM: {bpm:.1f} "
-                  f"(audio={bpm_audio:.1f}, notes={bpm_notes:.1f})")
+            print(f"[AbS] Estimated BPM: {bpm:.1f}")
 
-    # Start from raw model predictions — quantize after AbS (grid snap is for
-    # sheet music / frontend, not for the refinement signal itself)
-    current = list(note_objs)
-
-    # Pre-compute chroma from original audio once — reused across all iterations
-    # and all candidate evaluations without any synthesis needed.
-    import librosa
+    # Pre-compute features once
     _hop = 512
-    orig_chroma = librosa.feature.chroma_cqt(y=audio, sr=sr, hop_length=_hop)
+    _n_fft = 4096
+    if scoring == 'harmonics':
+        stft = np.abs(librosa.stft(audio, n_fft=_n_fft, hop_length=_hop))
+        score_fn = lambda note: score_note_harmonics(note, stft, sr, _hop, _n_fft)
+    else:
+        orig_chroma = librosa.feature.chroma_cqt(y=audio, sr=sr, hop_length=_hop)
+        score_fn = lambda note: score_note_chroma(note, orig_chroma, sr, _hop)
 
+    current = list(note_objs)
     history = []
 
+    def should_skip(idx):
+        if note_confidences is None or idx >= len(note_confidences):
+            return False
+        return note_confidences[idx] >= confidence_threshold
+
+    # --- Pass 1: Octave correction ---
+    if verbose:
+        print("[AbS] Pass 1: Octave correction")
+
     for iteration in range(max_iterations):
-        # Score each note by chroma evidence in the original audio
-        note_scores = [1.0 - score_note_chroma(n, orig_chroma, sr, _hop)
-                       for n in current]  # higher error = lower chroma match
+        note_scores = [score_fn(n) for n in current]
+        mean_score = float(np.mean(note_scores)) if note_scores else 0.0
+        history.append({'pass': 1, 'iteration': iteration,
+                        'mean_score': mean_score, 'num_notes': len(current)})
 
-        mean_err = float(np.mean(note_scores))
-        history.append({
-            'iteration': iteration,
-            'mean_chroma_error': mean_err,
-            'num_notes': len(current),
-        })
-
-        if verbose:
-            print(f"[AbS] Iter {iteration}: mean_chroma_error={mean_err:.3f}, "
-                  f"notes={len(current)}")
-
-        # Perturb worst-fitting notes (highest error = lowest chroma match)
-        indexed = sorted(enumerate(note_scores), key=lambda x: -x[1])
+        indexed = sorted(enumerate(note_scores), key=lambda x: x[1])
         n_to_fix = max(1, len(indexed) // 3)
         improved = deepcopy(current)
         changes = 0
 
         for idx, _ in indexed[:n_to_fix]:
-            # Skip notes the model was already confident about — they're likely correct
-            if (note_confidences is not None and idx < len(note_confidences)
-                    and note_confidences[idx] >= confidence_threshold):
+            if should_skip(idx):
                 continue
-
-            best_candidate = improved[idx]
-            best_chroma = score_note_chroma(improved[idx], orig_chroma, sr, _hop)
-
-            # Pitch perturbations only — vocals are not grid-aligned so timing
-            # shifts don't help; ±1 semitone targets common off-by-one errors
-            for candidate in perturb_note_pitch(improved[idx]):
-                cand_chroma = score_note_chroma(candidate, orig_chroma, sr, _hop)
-                if cand_chroma > best_chroma:
-                    best_candidate = candidate
-                    best_chroma = cand_chroma
-
-            if best_candidate is not improved[idx]:
-                improved[idx] = best_candidate
+            best = improved[idx]
+            best_score = score_fn(best)
+            for delta in [-12, 12]:
+                cand = deepcopy(improved[idx])
+                cand.pitch_midi = improved[idx].pitch_midi + delta
+                cand.pitch_hz = midi_to_hz(cand.pitch_midi)
+                s = score_fn(cand)
+                if s > best_score:
+                    best = cand
+                    best_score = s
+            if best is not improved[idx]:
+                improved[idx] = best
                 changes += 1
 
         if verbose:
-            print(f"[AbS]   → {changes} notes refined")
-
+            print(f"[AbS]   Pass 1 iter {iteration}: {changes} octave fixes")
+        current = improved
         if changes == 0:
-            if verbose:
-                print("[AbS] No improvements found, stopping.")
             break
 
-        current = improved
+    # --- Pass 2: Fine-tuning ---
+    if verbose:
+        print("[AbS] Pass 2: Fine pitch tuning")
 
-    # Final output — raw refined notes for evaluation; quantized for sheet music
+    for iteration in range(max_iterations):
+        note_scores = [score_fn(n) for n in current]
+        mean_score = float(np.mean(note_scores)) if note_scores else 0.0
+        history.append({'pass': 2, 'iteration': iteration,
+                        'mean_score': mean_score, 'num_notes': len(current)})
+
+        indexed = sorted(enumerate(note_scores), key=lambda x: x[1])
+        n_to_fix = max(1, len(indexed) // 3)
+        improved = deepcopy(current)
+        changes = 0
+
+        for idx, _ in indexed[:n_to_fix]:
+            if should_skip(idx):
+                continue
+            best = improved[idx]
+            best_score = score_fn(best)
+            for cand in perturb_note_pitch_continuous(
+                    improved[idx], deltas=[-1.0, -0.5, -0.25, 0.25, 0.5, 1.0]):
+                s = score_fn(cand)
+                if s > best_score:
+                    best = cand
+                    best_score = s
+            if best is not improved[idx]:
+                improved[idx] = best
+                changes += 1
+
+        if verbose:
+            print(f"[AbS]   Pass 2 iter {iteration}: {changes} pitch tweaks")
+        current = improved
+        if changes == 0:
+            break
+
     refined_notes = [(n.onset, n.offset, n.pitch_hz) for n in current]
     quantized = quantize_notes(current, bpm)
     quantized_notes = [(n.onset, n.offset, n.pitch_hz) for n in quantized]
 
     return {
-        'notes': refined_notes,           # use for evaluation metrics
-        'notes_quantized': quantized_notes,  # use for sheet music / frontend
+        'notes': refined_notes,
+        'notes_quantized': quantized_notes,
         'notes_obj': current,
         'history': history,
         'bpm': bpm,

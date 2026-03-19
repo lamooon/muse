@@ -35,6 +35,7 @@ def get_device():
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
 from model import VocalTranscriptionModel, TranscriptionLoss
 from dataset import VocalTranscriptionDataset, collate_fn
+from pitch_utils import expected_value_f0, viterbi_decode_pitch, compute_rpa, compute_rca, voicing_metrics
 
 
 # ─── Config (replaces YAML) ─────────────────────────
@@ -106,6 +107,15 @@ def get_config():
                    help="Max AbS refinement iterations")
     p.add_argument("--device", default=None,
                    help="Force device (cuda/mps/cpu). Auto-detects if not set.")
+
+    # V9 ablation flags
+    p.add_argument("--no_viterbi", action="store_true",
+                   help="Disable Viterbi decoding (ablation A1)")
+    p.add_argument("--no_expected_value", action="store_true",
+                   help="Disable expected-value F0 (ablation A2)")
+    p.add_argument("--refine_scoring", default="harmonics",
+                   choices=["harmonics", "chroma"],
+                   help="AbS scoring method (default: harmonics)")
 
     return p.parse_args()
 
@@ -253,7 +263,7 @@ def _merge_short_gaps(notes, min_gap_sec=0.05):
 def frames_to_notes(onset_probs, frame_probs, pitch_preds,
                     num_frames, fps, min_pitch=21,
                     onset_thresh=0.45, frame_thresh=0.25,
-                    min_note_dur_sec=0.05):
+                    min_note_dur_sec=0.05, continuous_pitch=False):
     """
     Convert frame-level predictions to note events with full post-processing:
     1. Gaussian smooth onset probs
@@ -276,7 +286,11 @@ def frames_to_notes(onset_probs, frame_probs, pitch_preds,
     onset_smooth = _gaussian_smooth(onset_probs[:num_frames], sigma=sigma)
 
     # 2. Median filter pitch predictions (reduce isolated errors)
-    pitch_filtered = _median_filter(pitch_preds[:num_frames], window=median_window)
+    #    Skip for continuous_pitch — Viterbi output is already smooth
+    if continuous_pitch:
+        pitch_filtered = pitch_preds[:num_frames].copy()
+    else:
+        pitch_filtered = _median_filter(pitch_preds[:num_frames], window=median_window)
 
     # 3. Voicing hysteresis
     voiced = _voicing_hysteresis(frame_probs[:num_frames],
@@ -310,13 +324,18 @@ def frames_to_notes(onset_probs, frame_probs, pitch_preds,
         nonzero = note_pitches[note_pitches > 0]
         if len(nonzero) == 0:
             continue
-        voted_pitch = int(np.median(nonzero))
+        voted_pitch = np.median(nonzero)
+        if not continuous_pitch:
+            voted_pitch = int(voted_pitch)
 
         onset_sec = t / fps
         offset_sec = end / fps
         duration = offset_sec - onset_sec
         if duration >= min_note_dur_sec:
-            midi = voted_pitch + min_pitch - 1
+            if continuous_pitch:
+                midi = voted_pitch  # already absolute MIDI from Viterbi
+            else:
+                midi = voted_pitch + min_pitch - 1  # bin index to MIDI
             notes.append((onset_sec, offset_sec, _midi_to_hz(midi)))
 
     # 6. Merge short gaps (same pitch, <50ms apart)
@@ -540,6 +559,7 @@ def evaluate(model, loader, criterion, cfg, device, note_level=False, per_datase
     all_note_pred = []
     all_note_ref = []
     all_note_conf = []  # per-note pitch confidence (for AbS gating)
+    all_rpa_data = []   # V9: per-batch RPA/RCA/voicing accumulator
     fps = cfg.sample_rate // cfg.hop_length
     min_pitch = 21
 
@@ -622,28 +642,73 @@ def evaluate(model, loader, criterion, cfg, device, note_level=False, per_datase
             pitch_preds_np = pitch_out.argmax(dim=-1).cpu().numpy()
             pitch_conf_np = torch.softmax(pitch_out, dim=-1).max(dim=-1).values.cpu().numpy()
 
-            # Median-filter pitch within voiced regions to suppress spurious
-            # single-frame semitone jumps (mirrors CREPE's Viterbi smoothing).
-            # Kernel=5 @ 50fps = 100ms window — large enough to smooth noise,
-            # small enough to preserve real ornaments.
-            _k = 5
-            _half = _k // 2
-            for b in range(pitch_preds_np.shape[0]):
-                voiced_mask = frame_probs_np[b] > cfg.frame_threshold
-                seq = pitch_preds_np[b].astype(np.int32)
-                smoothed = seq.copy()
-                idxs = np.where(voiced_mask)[0]
-                for i in idxs:
-                    window = seq[max(0, i - _half): i + _half + 1]
-                    smoothed[i] = int(np.median(window))
-                pitch_preds_np[b] = smoothed
+            # V9: continuous F0 via Viterbi or expected-value
+            use_viterbi = not getattr(cfg, 'no_viterbi', False)
+            use_ev = not getattr(cfg, 'no_expected_value', False)
+
+            if use_viterbi or use_ev:
+                frame_probs_t = torch.sigmoid(frame_out.squeeze(-1))  # [B, T]
+                for b in range(pitch_out.shape[0]):
+                    L = lengths[b].item()
+                    logits_b = pitch_out[b, :L]  # [L, 89]
+                    fprobs_b = frame_probs_t[b, :L]  # [L]
+
+                    if use_viterbi:
+                        midi_b, hz_b, voiced_b = viterbi_decode_pitch(
+                            logits_b, fprobs_b, cfg.frame_threshold)
+                    elif use_ev:
+                        hz_b_t, midi_b_t, voiced_b_t = expected_value_f0(
+                            logits_b, fprobs_b, cfg.frame_threshold)
+                        midi_b = midi_b_t.cpu().numpy()
+                        hz_b = hz_b_t.cpu().numpy()
+                        voiced_b = voiced_b_t.cpu().numpy()
+
+                    # Compute RPA/RCA against ground truth
+                    ref_pitch_bins = pitch_t[b, :L].cpu().numpy()
+                    ref_voiced = ref_pitch_bins > 0
+                    ref_midi = np.where(ref_voiced, ref_pitch_bins.astype(float) + 20.0, 0.0)
+                    ref_hz = np.where(ref_voiced, 440.0 * (2.0 ** ((ref_midi - 69.0) / 12.0)), 0.0)
+
+                    pred_voiced = voiced_b if isinstance(voiced_b, np.ndarray) else voiced_b
+                    rpa_val, rpa_correct, rpa_total = compute_rpa(
+                        hz_b if isinstance(hz_b, np.ndarray) else hz_b,
+                        ref_hz, pred_voiced, ref_voiced)
+                    rca_val = compute_rca(
+                        hz_b if isinstance(hz_b, np.ndarray) else hz_b,
+                        ref_hz, pred_voiced, ref_voiced)
+                    vm = voicing_metrics(pred_voiced, ref_voiced)
+
+                    all_rpa_data.append({
+                        'correct': rpa_correct, 'total': rpa_total,
+                        'rca_val': rca_val, 'rca_correct': int(rca_val * rpa_total),
+                        **vm
+                    })
+
+                    # Overwrite argmax bins with continuous MIDI for note extraction
+                    if use_viterbi:
+                        pitch_preds_np[b, :L] = midi_b
+
+            # Median-filter pitch within voiced regions (fallback for non-Viterbi)
+            if not use_viterbi:
+                _k = 5
+                _half = _k // 2
+                for b in range(pitch_preds_np.shape[0]):
+                    voiced_mask = frame_probs_np[b] > cfg.frame_threshold
+                    seq = pitch_preds_np[b].astype(np.int32)
+                    smoothed = seq.copy()
+                    idxs = np.where(voiced_mask)[0]
+                    for i in idxs:
+                        window = seq[max(0, i - _half): i + _half + 1]
+                        smoothed[i] = int(np.median(window))
+                    pitch_preds_np[b] = smoothed
 
             B = onset_t.shape[0]
             for b in range(B):
                 L = lengths[b].item()
                 pred_notes = frames_to_notes(
                     onset_probs_np[b], frame_probs_np[b], pitch_preds_np[b],
-                    L, fps, min_pitch, cfg.onset_threshold, cfg.frame_threshold
+                    L, fps, min_pitch, cfg.onset_threshold, cfg.frame_threshold,
+                    continuous_pitch=use_viterbi
                 )
                 ref_notes = gt_frames_to_notes(
                     onset_t[b].cpu().numpy(), frame_t[b].cpu().numpy(),
@@ -669,6 +734,18 @@ def evaluate(model, loader, criterion, cfg, device, note_level=False, per_datase
                                         onset_tol=onset_tol,
                                         pitch_tol=cfg.pitch_tolerance_cents)
         metrics.update(note_m)
+
+    # RPA/RCA metrics (v9)
+    if all_rpa_data:
+        rpa_correct = sum(d['correct'] for d in all_rpa_data)
+        rpa_total = sum(d['total'] for d in all_rpa_data)
+        metrics['rpa'] = rpa_correct / (rpa_total + 1e-8)
+        rca_correct = sum(d['rca_correct'] for d in all_rpa_data)
+        metrics['rca'] = rca_correct / (rpa_total + 1e-8)
+        voicing = {}
+        for k in ['voicing_tp', 'voicing_tn', 'voicing_fp', 'voicing_fn']:
+            voicing[k] = sum(d.get(k, 0) for d in all_rpa_data)
+        metrics['voicing'] = voicing
 
     # Per-dataset breakdown
     if per_dataset:
@@ -843,6 +920,22 @@ def main():
             print(f"  note_recall:    {metrics['note_recall']:.4f}")
             print(f"  note_f1:        {metrics['note_f1']:.4f}")
 
+        if 'rpa' in metrics:
+            print("\n=== Pitch Accuracy (V9, continuous F0) ===")
+            print(f"  RPA (50c):      {metrics['rpa']:.4f}")
+            print(f"  RCA (50c):      {metrics['rca']:.4f}")
+            v = metrics.get('voicing', {})
+            v_tp = v.get('voicing_tp', 0)
+            v_tn = v.get('voicing_tn', 0)
+            v_fp = v.get('voicing_fp', 0)
+            v_fn = v.get('voicing_fn', 0)
+            v_total = v_tp + v_tn + v_fp + v_fn
+            vr_recall = v_tp / (v_tp + v_fn + 1e-8)
+            vr_fa = v_fp / (v_fp + v_tn + 1e-8)
+            print(f"  Voicing recall:  {vr_recall:.4f}")
+            print(f"  Voicing FA:      {vr_fa:.4f}")
+            print(f"  Voicing (TP/TN/FP/FN): {v_tp}/{v_tn}/{v_fp}/{v_fn}")
+
         if 'per_dataset' in metrics:
             print("\n=== Per-Dataset Breakdown ===")
             for src, dm in metrics['per_dataset'].items():
@@ -897,6 +990,7 @@ def main():
                             bpm=cfg.refine_bpm,
                             max_iterations=cfg.refine_iter,
                             note_confidences=note_confs,
+                            scoring=getattr(cfg, 'refine_scoring', 'harmonics'),
                             verbose=(i < 3),
                         )
                         refined_pred.append(result['notes'])
@@ -968,6 +1062,9 @@ def main():
         if 'note_f1' in val_metrics:
             print(f"  Note F1:    {val_metrics['note_f1']:.4f} "
                   f"(P={val_metrics['note_precision']:.4f} R={val_metrics['note_recall']:.4f})")
+        if 'rpa' in val_metrics:
+            print(f"  RPA (50c):  {val_metrics['rpa']:.4f}  "
+                  f"RCA: {val_metrics['rca']:.4f}")
         print(f"  Time:       {elapsed:.1f}s")
         print(f"  LR:         encoder={optimizer.param_groups[0]['lr']:.2e} "
               f"heads={optimizer.param_groups[1]['lr']:.2e}")

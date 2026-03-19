@@ -226,6 +226,63 @@ def score_note_chroma(note: Note, orig_chroma: np.ndarray,
     return float(window[chroma_bin] / total)
 
 
+def score_note_harmonics(note: Note, stft_mag: np.ndarray,
+                         sr: int = 24000, hop: int = 512,
+                         n_fft: int = 4096, n_harmonics: int = 8) -> float:
+    """
+    Score a note by harmonic peak energy in the original audio's STFT.
+    Unlike chroma, this distinguishes octaves and provides pitch-specific scoring.
+    No synthesis needed — just look up energy at expected harmonic frequencies.
+
+    Args:
+        note: candidate note with pitch_hz
+        stft_mag: pre-computed |STFT| magnitude, shape [freq_bins, frames]
+        sr: sample rate
+        hop: STFT hop length
+        n_fft: STFT window size (determines frequency resolution)
+        n_harmonics: number of harmonics to check
+
+    Returns:
+        score in [0, inf): higher = stronger harmonic evidence
+    """
+    start_frame = max(0, int(note.onset * sr / hop))
+    end_frame = max(start_frame + 1, int(note.offset * sr / hop))
+    end_frame = min(end_frame, stft_mag.shape[1])
+    if start_frame >= stft_mag.shape[1]:
+        return 0.0
+
+    window = stft_mag[:, start_frame:end_frame]
+    if window.size == 0:
+        return 0.0
+
+    freq_resolution = sr / n_fft
+    score = 0.0
+    weight_sum = 0.0
+
+    for k in range(1, n_harmonics + 1):
+        harmonic_hz = note.pitch_hz * k
+        if harmonic_hz > sr / 2:
+            break
+        # Look at +/-1 bin around expected harmonic for sub-bin precision
+        center_bin = harmonic_hz / freq_resolution
+        lo = max(0, int(center_bin) - 1)
+        hi = min(stft_mag.shape[0] - 1, int(center_bin) + 1)
+        if lo > hi:
+            continue
+        energy = window[lo:hi+1, :].max(axis=0).mean()
+
+        weight = 1.0 / np.sqrt(k)
+        score += weight * energy
+        weight_sum += weight
+
+    if weight_sum == 0:
+        return 0.0
+
+    # Normalize by total energy in window
+    total_energy = window.mean() + 1e-10
+    return (score / weight_sum) / total_energy
+
+
 # ─── Perturbation Strategies ─────────────────────────
 
 def perturb_note_timing(note: Note, bpm: float, direction: int = 0) -> List[Note]:

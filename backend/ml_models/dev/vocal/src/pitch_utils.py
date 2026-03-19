@@ -1,6 +1,8 @@
 """Pitch utilities for V9: continuous F0, Viterbi decoding, RPA/RCA metrics."""
 
 import numpy as np
+import torch
+import torch.nn.functional as F
 
 
 def compute_rpa(pred_hz, ref_hz, voiced_pred, voiced_ref, tolerance_cents=50):
@@ -133,3 +135,36 @@ def voicing_metrics(voiced_pred, voiced_ref):
         "voicing_fp": fp,
         "voicing_fn": fn,
     }
+
+
+def expected_value_f0(pitch_logits, frame_probs, frame_thresh=0.25, min_pitch=21):
+    """
+    Compute continuous F0 from pitch softmax using expected value.
+
+    Args:
+        pitch_logits: [T, 89] raw logits from pitch head
+        frame_probs: [T] sigmoid output from frame head
+        frame_thresh: voicing threshold for frame head
+        min_pitch: lowest MIDI note (bin 1 = this MIDI note)
+
+    Returns:
+        expected_hz: [T] continuous F0 in Hz (0.0 for unvoiced)
+        expected_midi: [T] continuous MIDI (0.0 for unvoiced)
+        is_voiced: [T] boolean voicing decision
+    """
+    softmax_probs = F.softmax(pitch_logits, dim=-1)  # [T, 89]
+    unvoiced_prob = softmax_probs[:, 0]
+
+    voiced_probs = softmax_probs[:, 1:]  # [T, 88]
+    voiced_probs = voiced_probs / (voiced_probs.sum(-1, keepdim=True) + 1e-8)
+
+    midi_bins = torch.arange(88, dtype=torch.float32, device=pitch_logits.device) + float(min_pitch)
+    expected_midi = (voiced_probs * midi_bins).sum(-1)
+    expected_hz = 440.0 * (2.0 ** ((expected_midi - 69.0) / 12.0))
+
+    # Gate: unvoiced bin dominates OR frame head says unvoiced
+    is_voiced = (unvoiced_prob < 0.5) & (frame_probs > frame_thresh)
+    expected_hz = torch.where(is_voiced, expected_hz, torch.zeros_like(expected_hz))
+    expected_midi = torch.where(is_voiced, expected_midi, torch.zeros_like(expected_midi))
+
+    return expected_hz, expected_midi, is_voiced

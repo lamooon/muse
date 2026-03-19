@@ -146,9 +146,10 @@ Toggle lets user compare "what the instrument actually sounds like" vs "what the
 
 ### Tempo
 
-- Auto-detected via existing `librosa.beat.beat_track()` in `post_process.py` (120 BPM fallback)
-- User can override with manual BPM input
-- Tempo drives musical-value ↔ seconds conversion in the editor
+- Auto-detection via `librosa.beat.beat_track()` exists but is **unreliable in practice** — often gives wrong BPM
+- User manual input is the primary method; auto-detect is shown as a suggestion the user can accept or override
+- If neither is provided, falls back to 120 BPM
+- Tempo drives musical-value ↔ seconds conversion in the editor (display only — internally all times in seconds)
 
 ### OSMD Interaction (Read-Only)
 
@@ -166,17 +167,17 @@ OSMD is strictly a renderer — no editing API exists:
 
 ## Backend
 
-### New API Endpoints
+### New API Endpoints (3 total)
 
 #### `POST /api/corrections/`
 
-Submit a correction for a stem.
+Submit a correction for a stem. Returns correction ID + accumulated counts (eliminates need for a separate status endpoint).
 
 **Request:**
 ```json
 {
   "job_id": "abc123",
-  "stem": "bass",   // uses Demucs names: "bass", "vocals", "drums"
+  "stem": "bass",   // Demucs names: "bass", "vocals", "drums"
   "tempo_bpm": 130,
   "original_notes": [
     {"pitch": 40, "start": 0.5, "duration": 0.3},
@@ -191,15 +192,10 @@ Submit a correction for a stem.
 }
 ```
 
-**Response:** `201 Created` with correction ID.
-
-#### `GET /api/corrections/status/`
-
-Returns correction counts and threshold status.
-
-**Response:**
+**Response:** `201 Created`
 ```json
 {
+  "correction_id": "corr_007",
   "counts": {"bass": 4, "vocals": 2, "drums": 4},
   "total": 10,
   "ready_for_training": true
@@ -208,7 +204,7 @@ Returns correction counts and threshold status.
 
 #### `POST /api/corrections/export/`
 
-Exports accumulated corrections as a training-ready dataset.
+Exports accumulated corrections as a training-ready dataset for GPU farm.
 
 **Response:** ZIP file containing:
 ```
@@ -219,30 +215,26 @@ corrections_export/
 │   │   ├── original.json      ← model prediction
 │   │   └── corrected.json     ← user correction
 │   └── ...
-├── vocal/
+├── vocals/
 ├── drums/
 └── manifest.json              ← metadata, counts, audio hashes
 ```
 
-#### `POST /api/convert/midi-to-xml/`
+#### `POST /api/midi/convert?format=xml|wav`
 
-Converts MIDI blob to MusicXML for OSMD re-rendering after edits.
-
-**Request:** MIDI file as binary body (`Content-Type: audio/midi`)
-**Response:** MusicXML string (`Content-Type: application/xml`)
-
-Uses existing `music21` pipeline. Called by the frontend after each debounced edit batch.
-
-#### `POST /api/synth/`
-
-Renders MIDI to WAV via FluidSynth for the MIDI synthesis playback toggle.
+Unified MIDI conversion endpoint. Accepts a MIDI blob, returns either MusicXML or synthesized WAV depending on the `format` query parameter.
 
 **Request:** MIDI file as binary body (`Content-Type: audio/midi`)
-**Response:** WAV audio (`Content-Type: audio/wav`)
 
-Uses `subprocess.run(["fluidsynth", "-ni", "/usr/share/sounds/sf2/FluidR3_GM.sf2", input.mid, "-F", output.wav])`. The frontend sends the current (possibly corrected) MIDI blob from its in-memory `@tonejs/midi` object. Response is cached on the frontend until the next edit. Shows a loading indicator during rendering (~2-5s for a 3-minute song).
+**Response (format=xml):** MusicXML string (`Content-Type: application/xml`)
+- Uses existing `music21` pipeline (`midi_to_musicxml()`)
+- Called by frontend after each debounced edit batch (300ms)
 
-No `pyfluidsynth` dependency needed — uses the `fluidsynth` binary already installed in the Docker image.
+**Response (format=wav):** WAV audio (`Content-Type: audio/wav`)
+- Uses `subprocess.run(["fluidsynth", "-ni", "/usr/share/sounds/sf2/FluidR3_GM.sf2", input.mid, "-F", output.wav])`
+- Frontend sends current (possibly corrected) MIDI blob from in-memory `@tonejs/midi`
+- Response cached on frontend until next edit; loading indicator shown during rendering (~2-5s for 3-min song)
+- No `pyfluidsynth` dependency — uses `fluidsynth` binary already in Docker image
 
 ### Storage
 
@@ -339,13 +331,12 @@ This is why the note list panel is the editing surface, not OSMD itself.
 | Download | Corrected version (original stored internally) | Clean UX, original kept for training signal |
 | Playhead | CSS-animated green vertical line | Independent of OSMD cursor (which is broken) |
 | Audio toggle | Stem audio vs MIDI synthesis | Compare real vs transcribed |
-| Tempo | Auto-detect + user override | Existing librosa detection, optional manual |
+| Tempo | User input primary, auto-detect unreliable | librosa beat_track often wrong in practice; show as suggestion only |
 | Correction trigger | 10 total across all instruments | Simple, easy to explain |
 | Fine-tuning location | Offline on GPU farm | Not in Docker demo |
 | Velocity | Fixed at 80, not editable | Models don't predict it |
 | Correction storage | File-based JSON | Consistent with existing approach |
-| MusicXML conversion | Backend via music21 | No JS library available; ~200-500ms round-trip acceptable |
-| MIDI synthesis | FluidSynth subprocess | Already in Docker, no pyfluidsynth needed |
+| MIDI conversion | Unified `POST /api/midi/convert?format=xml\|wav` | Consolidates MusicXML (music21) and WAV (FluidSynth) into one endpoint |
 | Stem names | Demucs names (vocals, bass, drums) | Consistent across all endpoints |
 | "other" stem | Excluded from corrections | No transcription model exists |
 | Drum editing | Class dropdown (not pitch drag) | 5 classes: Kick, Snare, Hi-Hat, Tom, Cymbal |

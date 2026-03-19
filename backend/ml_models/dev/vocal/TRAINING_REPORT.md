@@ -441,6 +441,43 @@ Per-dataset (MIR-ST500 / DALI / MedleyDB) deltas: fill separately after each run
 
 ---
 
+## Baselines & Comparison Targets
+
+### CREPE (Kim et al., ICASSP 2018) — Primary vocal baseline
+CREPE is a pitch estimation model (6-layer CNN). It outputs a continuous pitch contour, NOT notes. No onset/offset segmentation.
+
+| Metric | MIR-ST500 | MIR-1K | Source |
+|--------|-----------|--------|--------|
+| RPA (±50 cents) | **81.61%** | 91.05% | RMVPE 2023 |
+| RCA | 82.36% | 92.16% | RMVPE 2023 |
+| OA | 76.59% | 88.71% | RMVPE 2023 |
+
+**Our comparison (v8.1 on MIR-ST500)**:
+- pitch_accuracy = 76.55% (below CREPE's 81.61% — gap to close in v8.4)
+- note_f1 = 0.8978 (CREPE can't do this — strictly harder task)
+
+**Presentation framing**: CREPE solves pitch estimation (sub-task). Our system solves full note transcription (onset + pitch + offset) — a strictly harder problem. Target: beat CREPE on pitch accuracy while also producing note-level output it cannot.
+
+### MT3 (Gardner et al., ICLR 2022) — Pipeline-level baseline
+MT3 comparison applies at pipeline level (drum+bass+vocal combined), not per-instrument.
+
+| Metric | Value | Dataset |
+|--------|-------|---------|
+| Multi-inst F1 (MIDI Class) | 0.62 | Slakh |
+| Onset F1 | 0.76 | Slakh |
+| Frame F1 | 0.79 | Slakh |
+
+No published MT3 vocal-specific metrics on MIR-ST500/DALI/MedleyDB.
+
+### Other vocal baselines
+| System | Metric | Value | Notes |
+|--------|--------|-------|-------|
+| Basic Pitch | Vocal note F1 | 0.52 | Lightweight, lower quality |
+| RMVPE | RPA (MIR-ST500) | 93.62% | 2023, strongest pitch estimator |
+| CREPE Notes | Note F1 | 90% (FiloSax) | Monophonic only, no singing |
+
+---
+
 ## Branches
 
 | Branch | Purpose |
@@ -462,3 +499,6 @@ Post-transcription refinement loop: transcribe → quantize to musical grid (4th
 | `checkpoints/v3/` | v3 Gaussian onsets + vocal stems | Uploaded |
 | `checkpoints/v4/` | v4 onset loss (regressed) | Uploaded |
 | `checkpoints/v5/` | v5 best sweep config | Pending |
+| `checkpoints/v8/` | v8.1 (note F1 selection + 5s seg) | Uploaded |
+| `checkpoints/v8.3/` | v8.3 (failed — degenerate) | Uploaded |
+| `checkpoints/v8.4/` | v8.4 (Gaussian pitch smoothing) | Pending |

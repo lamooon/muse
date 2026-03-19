@@ -28,7 +28,7 @@ class Note:
     onset: float      # seconds
     offset: float     # seconds
     pitch_hz: float   # Hz
-    pitch_midi: int   # MIDI note number
+    pitch_midi: float   # MIDI note number (float for sub-semitone precision)
     grid_level: str = 'raw'  # 'raw', '4th', '8th', '16th', 'ghost'
 
     @property
@@ -39,14 +39,16 @@ class Note:
         return (self.onset, self.offset, self.pitch_hz)
 
 
-def hz_to_midi(hz):
+def hz_to_midi(hz, quantize=True):
+    """Convert Hz to MIDI. Returns int if quantize=True (backward compat), float otherwise."""
     if hz <= 0:
-        return 0
-    return int(round(69 + 12 * np.log2(hz / 440.0)))
+        return 0.0
+    midi = 69.0 + 12.0 * np.log2(hz / 440.0)
+    return int(round(midi)) if quantize else midi
 
 
 def midi_to_hz(midi):
-    return 440.0 * (2.0 ** ((midi - 69.0) / 12.0))
+    return 440.0 * (2.0 ** ((float(midi) - 69.0) / 12.0))
 
 
 # ─── Tempo Estimation ────────────────────────────────
@@ -216,7 +218,7 @@ def score_note_chroma(note: Note, orig_chroma: np.ndarray,
     if start_frame >= orig_chroma.shape[1]:
         return 0.0
 
-    chroma_bin = note.pitch_midi % 12
+    chroma_bin = int(round(note.pitch_midi)) % 12
     window = orig_chroma[:, start_frame:end_frame].mean(axis=1)  # (12,)
     total = window.sum()
     if total < 1e-6:
@@ -255,6 +257,19 @@ def perturb_note_pitch(note: Note) -> List[Note]:
     """Generate pitch perturbations: ±1 semitone, ±1 octave."""
     candidates = []
     for delta in [-1, 1, -12, 12]:
+        n = deepcopy(note)
+        n.pitch_midi = note.pitch_midi + delta
+        n.pitch_hz = midi_to_hz(n.pitch_midi)
+        candidates.append(n)
+    return candidates
+
+
+def perturb_note_pitch_continuous(note: Note, deltas=None) -> List[Note]:
+    """Generate pitch perturbations in continuous space (sub-semitone)."""
+    if deltas is None:
+        deltas = [-12, -1.0, -0.5, -0.25, 0.25, 0.5, 1.0, 12]
+    candidates = []
+    for delta in deltas:
         n = deepcopy(note)
         n.pitch_midi = note.pitch_midi + delta
         n.pitch_hz = midi_to_hz(n.pitch_midi)

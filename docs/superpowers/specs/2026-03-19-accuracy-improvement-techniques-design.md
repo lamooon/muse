@@ -4,6 +4,10 @@
 **Scope:** Three additive techniques to improve vocal and bass transcription accuracy
 **Instruments:** Bass (primary), Vocal (secondary). Drums excluded (already beating benchmark).
 
+### Prerequisites
+
+**MERT model ID mismatch:** `bass_train_v4_hf.py` uses `MERT-v1-330M` (1024-dim) while `inference.py` loads `MERT-v1-95M` (768-dim). This must be reconciled before Bass V5 retraining — update inference code to match whatever MERT variant is used for training.
+
 ---
 
 ## Overview
@@ -62,22 +66,60 @@ Configurable via `TranscriptionConfig`:
 tta_shifts: list[int] = [-2, -1, 0, +1, +2]  # set to [0] to disable
 ```
 
+#### Dual Sample Rate Handling (Bass)
+
+Bass inference uses two sample rates: 24kHz (MERT) and 22kHz (HCQT). The correct approach:
+
+1. Pitch-shift the **raw source audio once** at its original sample rate
+2. Resample the pitch-shifted audio to 24kHz for MERT and 22kHz for HCQT independently
+3. This ensures both branches see the same pitch-shifted content without phase misalignment
+
+This mirrors the existing `transcribe_bass()` flow which already loads and resamples from a single source file.
+
+#### CQT Shift Equivariance (Bass HCQT)
+
+The HCQT uses CQT with 12 bins per octave. A semitone pitch shift in the audio maps to exactly 1 bin shift in the CQT frequency axis. This means the HCQT representation is inherently shift-equivariant for integer semitone shifts — the probability column rolling in the aggregation step correctly aligns the HCQT-derived features. This property is specific to log-frequency representations and would NOT hold for linear-frequency spectrograms.
+
 #### Aggregation Strategy
 
 Aggregate at the **soft probability level** (before thresholding), not on hard binary decisions. This preserves onset peak shapes for downstream NMS peak-picking.
 
+**Bass aggregation** (independent binary probabilities per pitch bin):
+
+```
+For each shift s in tta_shifts:
+    1. Pitch-shift source audio by s semitones
+    2. Resample to 24kHz (MERT) and 22kHz (HCQT)
+    3. Run model forward → onset_probs (T, 40), frame_probs (T, 40)
+    4. Roll probability columns by -s to align back to original pitch
+    5. Mask edge bins that have no valid data for this shift
+    6. Accumulate with uniform weight: onset_sum += onset_probs
+                                       frame_sum += frame_probs
+                                       count_map += valid_mask
+
+Final probs = onset_sum / count_map  (per-bin, accounts for edge masking)
+→ Continue with existing post-processing (NMS, thresholding, note extraction)
+```
+
+**Vocal aggregation** (softmax categorical pitch + binary voiced):
+
+The vocal model outputs pitch as a softmax distribution (probabilities sum to 1 across bins). Averaging shifted softmax distributions would over-smooth peaks. Instead, aggregate in **logit space**:
+
 ```
 For each shift s in tta_shifts:
     1. Pitch-shift audio by s semitones
-    2. Run model forward → onset_probs (T, N_PITCHES), frame_probs (T, N_PITCHES)
-    3. Roll probability columns by -s to align back to original pitch
-    4. Compute confidence weight = mean(max(onset_probs, axis=1))
-    5. Accumulate: weighted_onset += weight * onset_probs
-                   weighted_frame += weight * frame_probs
+    2. Run model forward → pitch_logits (T, 48), voiced_probs (T, 1)
+    3. Roll pitch_logits columns by -s (logits, not probabilities)
+    4. Mask edge bins
+    5. Accumulate: logit_sum += pitch_logits
+                   voiced_sum += voiced_probs
 
-Final probs = weighted_sum / sum(weights)
-→ Continue with existing post-processing (NMS, thresholding, note extraction)
+Final pitch_probs = softmax(logit_sum / N_valid)  (average logits, then softmax)
+Final voiced_probs = voiced_sum / N_shifts
+→ Continue with existing post-processing
 ```
+
+**Why uniform weights:** Confidence-weighted averaging (e.g., weighting by mean activation) would bias toward shifts that produce spuriously high activations from artefacts, amplifying false positives. Uniform weights are more robust.
 
 #### Edge Handling
 
@@ -89,7 +131,8 @@ Final probs = weighted_sum / sum(weights)
 
 - 5x model forward passes per audio chunk
 - Pitch shifting is fast (~10ms per shift on GPU)
-- Total: ~5x wall-clock time for bass/vocal transcription
+- Bass overhead is higher than 5x due to HCQT recomputation per shift (CPU-bound `librosa.cqt`)
+- Realistic estimate: **5-7x wall-clock time** for bass, ~5x for vocal
 - Configurable: user can reduce to 3 shifts or disable entirely
 
 ### Integration Point
@@ -134,7 +177,7 @@ Run Demucs on polyphonic mixes to produce separated stems, then train transcript
 
 ### Preprocessing Pipeline
 
-Run locally (not on GPU farm). One-time offline step.
+Run locally (not on GPU farm). One-time offline step. Requires a local GPU for Demucs inference (~4GB VRAM) and temporary disk space for separated stems (~20GB for 4 stems per track, only bass/vocal retained).
 
 ```
 Phase 1: Bass separation
@@ -168,14 +211,29 @@ USE_DEMUCS_STEMS: bool = True
 DEMUCS_MIX_RATIO: float = 0.5  # probability of using Demucs stem vs clean stem
 ```
 
-In the dataset `__getitem__`:
+**Manifest integration:** The existing manifest JSON maps `{split, track} → {hf_audio, hf_midi}`. Extend each entry with an optional `hf_audio_demucs` field pointing to the Demucs-separated path. The dataloader resolves via `hf_hub_download()` as it does today:
+
 ```python
+# In manifest (extended):
+{
+    "split": "train", "track": "Track00466",
+    "hf_audio": "bass_dataset_v4/slakh_bass/train/Track00466/bass.flac",
+    "hf_audio_demucs": "bass_dataset_v4/slakh_bass_demucs/train/Track00466/bass.flac",
+    "hf_midi": "bass_dataset_v4/slakh_bass/train/Track00466/bass.mid"
+}
+
+# In dataloader __getitem__:
 if self.use_demucs and random.random() < self.demucs_mix_ratio:
-    audio_path = self.get_demucs_path(track_id)  # slakh_bass_demucs/...
+    audio_key = "hf_audio_demucs"
 else:
-    audio_path = self.get_clean_path(track_id)    # slakh_bass/...
+    audio_key = "hf_audio"
+
+# Falls back to clean stem if Demucs path doesn't exist (283 tracks without mixes)
+audio_path = hf_hub_download(repo_id, entry.get(audio_key, entry["hf_audio"]))
 # MIDI labels are identical either way
 ```
+
+**Note:** The 283 tracks without Demucs-separated versions (non-Slakh: 17 IDMT + 45 augmented + ~221 Slakh tracks not in DreamyWanderer dataset) will always use clean stems. Their manifest entries will have no `hf_audio_demucs` field.
 
 #### Vocal (`train.py` / `dataset.py`)
 
@@ -202,7 +260,8 @@ Fine-tune a DDSP (Differentiable Digital Signal Processing) model on real bass r
 - Bass is **monophonic** — DDSP's core design assumption (harmonic + noise model)
 - Pitch/timing alignment is **guaranteed by architecture** — DDSP takes f0 + loudness as input and synthesizes audio, so MIDI labels remain exact ground truth
 - **Timbre transfer**: train on real recordings, render new MIDI sequences in that timbre
-- Pretrained checkpoints available (Magenta ships violin/flute/trumpet) — fine-tuning on 17 bass tracks is sufficient with transfer learning
+- Pretrained checkpoints available (Magenta ships violin/flute/trumpet) — fine-tuning with transfer learning reduces data requirements
+- **Caveat:** Pretrained models are for bowed/blown sustaining instruments. Bass guitar has percussive attacks, string buzz, and short sustain. Transfer learning may require more adaptation than expected — treat DDSP quality validation as an early go/no-go gate (see Validation section)
 
 ### Training Data for DDSP
 
@@ -236,8 +295,15 @@ Phase 2: Fine-tune DDSP
 
 Phase 3: Generate bass audio
     For each of 1,572 Slakh bass MIDI files:
-      Extract f0 contour from MIDI (exact pitch, no estimation needed)
+      Extract f0 contour from MIDI at DDSP frame rate (~250fps)
+        - Note transitions: instantaneous step (bass is plucked, not legato)
+        - Rest periods: f0 = 0 (DDSP silent mode)
+        - Add random micro-pitch modulation (±5-10 cents, ~5Hz LFO)
+          to avoid mechanical-sounding flat pitch
       Extract loudness envelope from MIDI velocity
+        - Note onset: sharp attack (~10ms ramp)
+        - Sustain: exponential decay (plucked string model)
+        - Rest: silence
         ↓
       For each of N timbre embeddings (select 2-3 diverse timbres):
         DDSP.decode(f0, loudness, z_timbre) → audio waveform
@@ -263,13 +329,13 @@ From the 17 IDMT tracks, cluster timbre embeddings and select 2-3 maximally dive
 Add to bass dataloader alongside clean and Demucs stems:
 
 ```python
-# Per-sample random selection:
-# 40% clean isolated stem (existing)
-# 30% Demucs-separated stem (Technique 2)
-# 30% DDSP-generated stem (Technique 3)
+# Per-sample random selection (initial conservative ratios):
+# 50% clean isolated stem (existing)
+# 25% Demucs-separated stem (Technique 2)
+# 25% DDSP-generated stem (Technique 3)
 ```
 
-Ratios configurable. MIDI labels are exact for all three sources.
+Ratios configurable as hyperparameters. Start conservative with DDSP at 25% (not 30%) — increase after validating that generated data improves rather than degrades validation metrics. MIDI labels are exact for all three sources.
 
 ### Estimated Data Size
 
@@ -279,10 +345,19 @@ Ratios configurable. MIDI labels are exact for all three sources.
 
 ### Validation
 
-Before using DDSP-generated data for training:
-1. **Listening test**: Manually verify 10-20 generated samples sound realistic
-2. **Spectral comparison**: Compare mel spectrograms of DDSP output vs IDMT originals
-3. **Transcription sanity check**: Run existing bass model on generated audio — if it can't transcribe its own training data source, the generation quality is too low
+**Early go/no-go gate** — run BEFORE committing to full generation pipeline:
+
+1. **Fine-tune DDSP on 17 IDMT tracks** (~2-3h)
+2. **Generate 5-10 test samples** using diverse Slakh MIDI files
+3. **Listening test**: Do they sound like real bass recordings, not synthetic?
+4. **Spectral comparison**: Compare mel spectrograms of DDSP output vs IDMT originals — check for artefacts, missing transient attacks, unrealistic harmonics
+5. **Transcription sanity check**: Run existing bass model on generated audio — if onset F1 < 0.5 on these samples, generation quality is too low
+
+**If DDSP quality fails the gate:** Fall back to FluidSynth + diverse SoundFonts for bulk generation (lower quality but guaranteed to work). The FluidSynth fallback still provides timbre diversity even if it doesn't close the synthetic-real gap as well.
+
+**After passing the gate, before full training:**
+6. Generate full dataset (~3,100-4,700 stems)
+7. Spot-check 20-30 random samples across different timbres and MIDI files
 
 ---
 
@@ -342,8 +417,8 @@ MIDI output
 
 | Risk | Mitigation |
 |------|------------|
-| DDSP fine-tuning fails on 17 tracks | Fall back to FluidSynth + SoundFonts for bulk generation |
-| Demucs-separated stems too noisy for bass | Adjust mix ratio (reduce from 50% to 20-30%) |
+| DDSP fine-tuning fails on 17 tracks (percussive attack mismatch from bowed-instrument pretraining) | Early go/no-go gate after 5-10 test samples. Fall back to FluidSynth + SoundFonts |
+| Demucs-separated stems too noisy for bass | Adjust mix ratio (reduce from 25% to 10-15%) |
 | TTA increases inference time too much | Reduce to 3 shifts or disable via config |
 | DreamyWanderer Slakh repo taken down | Download and cache locally before starting |
 | GPU farm storage exceeded during training | WebDataset streaming avoids full download |
@@ -360,4 +435,17 @@ MIDI output
 | Vocal RPA | Beat CREPE 81.61% | Further improvement | MIR-ST500 test split |
 | Vocal note F1 | Current best | Improvement over current | MIR-ST500 test split |
 
-Each technique should be evaluated independently (ablation) and in combination.
+### Evaluation Protocol (Ablation Matrix)
+
+Each technique evaluated independently and in combination. All evaluations run on held-out test splits.
+
+| Experiment | TTA | Demucs-trained | DDSP data | Measured on |
+|------------|-----|----------------|-----------|-------------|
+| Baseline (current model) | off | no | no | Bass test, Vocal test |
+| TTA only | on | no | no | Bass test, Vocal test |
+| Demucs-trained only | off | yes | no | Bass test, Vocal test |
+| DDSP data only | off | no | yes | Bass test |
+| Demucs + DDSP | off | yes | yes | Bass test |
+| All three | on | yes | yes | Bass test, Vocal test |
+
+For TTA experiments, also report results with TTA off on the retrained model to isolate the training vs inference contributions.

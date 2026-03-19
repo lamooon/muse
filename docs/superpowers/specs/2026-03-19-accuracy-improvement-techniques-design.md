@@ -10,7 +10,7 @@
 
 **MERT sample rate mismatch:** `bass_train_v4_hf.py` feeds MERT at 16kHz (`SAMPLE_RATE = 16000`) while `inference.py` uses 24kHz (`mert_sample_rate = 24000`). This is intertwined with the model ID choice — MERT-v1-330M and MERT-v1-95M may expect different sample rates. Both mismatches must be resolved together before V5 retraining.
 
-**Vocal architecture:** The current prod model (`VocalTranscriber`: CNN+BiLSTM, 48 pitch bins, 50fps, mel input at 16kHz) differs from the dev training architecture (`VocalTranscriptionModel`: MERT + U-Net + Conformer, 88 pitch bins, 100fps, 24kHz). This spec's TTA design targets the **prod architecture** (48 bins, 50fps). If Vocal V9 changes architecture, TTA parameters (bin count, frame rate, input pipeline) must be updated accordingly.
+**Vocal architecture:** The current prod model (`VocalTranscriber`: CNN+BiLSTM, 48 pitch bins, 50fps, mel input at 16kHz) differs from the dev training architecture (`VocalTranscriptionModel`: MERT + U-Net + Conformer, 88 pitch bins, 100fps, 24kHz). This spec's TTA design targets the **prod architecture** (48 bins, 50fps). If the vocal 번외 experiment changes architecture, TTA parameters (bin count, frame rate, input pipeline) must be updated accordingly.
 
 ---
 
@@ -28,8 +28,8 @@ Three techniques that layer on top of the existing Muse pipeline without replaci
 Technique 1 (TTA)          → immediate, no dependencies
 Technique 3 (DDSP gen)     → fine-tune DDSP, generate stems, upload to HF
 Technique 2 (Demucs sep)   → stream Slakh mixes, run Demucs, upload to HF
-Retrain bass                → clean + Demucs-separated + DDSP-generated
-Retrain vocal               → clean + Demucs-separated MIR-ST500
+Retrain bass (번외)          → clean + Demucs-separated + DDSP-generated
+Retrain vocal (번외)         → clean + Demucs-separated MIR-ST500
 ```
 
 ### Storage Budget
@@ -369,7 +369,7 @@ Ratios configurable as hyperparameters. Start conservative with DDSP at 25% (not
 
 ## Combined Training Strategy
 
-### Bass V5 Training
+### Bass 번외 (Experimental)
 
 **Dataset composition:**
 | Source | Count | Type | Purpose |
@@ -388,7 +388,7 @@ Ratios configurable as hyperparameters. Start conservative with DDSP at 25% (not
 
 **Acoustic augmentation:** Applied on-the-fly to ALL sources (existing pipeline: reverb, noise, EQ, compression).
 
-### Vocal V9 Training
+### Vocal 번외 (Experimental)
 
 **Dataset composition:**
 | Source | Count | Type |

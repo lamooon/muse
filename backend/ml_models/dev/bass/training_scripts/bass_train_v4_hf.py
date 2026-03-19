@@ -4,12 +4,21 @@ bass_train_v4_hf.py — Bass Transcription V4 (MERT-330M + HCQT + Transformer)
 ==============================================================================
 Data sources (all isolated bass stems — no mix audio):
   1. lamooon/u3571824-fyp-backup/bass_dataset_v4/slakh_bass/
-       — 1710 isolated bass stems from Slakh2100 (train/val/test splits)
+       — 1572 isolated bass stems from Slakh2100 (138 silent stems excluded)
        — Manifest: ../slakh_bass_manifest_local.json (built by slakh_bass_extract_upload.py)
   2. lamooon/u3571824-fyp-backup/bass_dataset_v4/IDMT/
        — 17 isolated bass tracks, note-level XML annotations
   3. lamooon/u3571824-fyp-backup/bass_dataset_v4/augmented/
        — 45 FL Studio stems (Scarbee MM, cello, synth bass × 15 Slakh tracks)
+
+Domain adaptation (synthetic → real):
+  On-the-fly acoustic augmentation bridges the gap between dry synthesized
+  Slakh stems and real band recordings. Four stochastic transforms:
+    1. Reverb   — synthetic RIR convolution (RT60 ∈ [0.2, 1.5]s)
+    2. Noise    — additive Gaussian noise   (SNR ∈ [20, 50] dB)
+    3. EQ       — random parametric biquad  (1–3 bands, ±6 dB)
+    4. Compress — dynamic range compression (ratio ∈ [2, 8])
+  Disabled for validation. Disable with --no_acoustic_aug.
 
 CPU / GPU split:
   Login node (CPU): run slakh_bass_extract_upload.py to upload data to HF.
@@ -147,6 +156,10 @@ class Config:
     # Additional data sources (always enabled when HF mode)
     USE_IDMT: bool = True
     USE_AUGMENTED: bool = True
+
+    # Acoustic augmentation — domain adaptation (synthetic → real)
+    USE_ACOUSTIC_AUG: bool = True
+    AUG_PROB: float = 0.8           # P(any augmentation applied to a sample)
 
     # Output
     OUTPUT_DIR: str = "./output_bass_v4"
@@ -457,7 +470,167 @@ def compute_hcqt(
 
 
 # ============================================================
-# 5. DATASET
+# 5a. ACOUSTIC AUGMENTATION — Synthetic → Real Domain Adaptation
+# ============================================================
+#
+# Slakh2100 bass stems are dry synthesized MIDI renders. Real band music
+# has room reverb, amp coloring, mic bleed, and noise. We bridge this
+# domain gap with on-the-fly stochastic acoustic augmentation.
+#
+# ── Formulas ──────────────────────────────────────────────────
+#
+# 1. REVERB via synthetic Room Impulse Response (RIR):
+#    h[n] = w[n] · exp(−α · n / fs)        w ~ N(0,1)
+#    α = 6.91 / RT60                        (RT60 = reverb time in seconds)
+#    y_wet[n] = (x ∗ h)[n]                  (linear convolution)
+#    y[n] = (1 − β) · x[n] + β · y_wet[n]  (wet/dry mix, β ∈ [0.1, 0.5])
+#
+# 2. ADDITIVE NOISE:
+#    γ = RMS(x) / 10^(SNR_dB / 20)          (noise gain from target SNR)
+#    y[n] = x[n] + γ · ε[n]                 ε ~ N(0,1)
+#
+# 3. PARAMETRIC EQ (peaking biquad filter):
+#    H(z) = (b0 + b1·z⁻¹ + b2·z⁻²) / (1 + a1·z⁻¹ + a2·z⁻²)
+#    A  = 10^(G/40),  ω0 = 2π·f0/fs,  α_bq = sin(ω0) / (2Q)
+#    b0 = 1 + α_bq·A,  b1 = −2cos(ω0),  b2 = 1 − α_bq·A
+#    a0 = 1 + α_bq/A,  a1 = −2cos(ω0),  a2 = 1 − α_bq/A
+#    Coefficients normalized by a0. Applied 1–3 times with random f0, G, Q.
+#
+# 4. DYNAMIC RANGE COMPRESSION (soft-knee, sample-level):
+#    x_dB = 20·log10(|x| + ε)
+#    y_dB = { x_dB                              if x_dB < T
+#           { T + (x_dB − T) / R                if x_dB ≥ T
+#    y[n] = sign(x[n]) · 10^(y_dB / 20)
+#    with T ∈ [−30, −10] dB, R ∈ [2, 8]
+#
+# ─────────────────────────────────────────────────────────────
+
+class AcousticAugmentor:
+    """
+    On-the-fly acoustic augmentation for synthetic → real domain adaptation.
+    Applied to raw waveform before feature extraction (HCQT / MERT).
+    """
+
+    def __init__(self, sr: int = 44100, p: float = 0.8):
+        self.sr = sr
+        self.p = p  # overall probability of applying augmentation
+
+    def __call__(self, audio: np.ndarray, sr: int) -> np.ndarray:
+        if random.random() > self.p:
+            return audio
+
+        self.sr = sr
+
+        if random.random() < 0.5:
+            audio = self.add_reverb(audio)
+        if random.random() < 0.4:
+            audio = self.add_noise(audio)
+        if random.random() < 0.4:
+            audio = self.apply_eq(audio)
+        if random.random() < 0.3:
+            audio = self.apply_compression(audio)
+
+        # Prevent clipping
+        peak = np.max(np.abs(audio))
+        if peak > 1.0:
+            audio = audio / peak
+
+        return audio
+
+    def add_reverb(
+        self, audio: np.ndarray,
+        rt60_range: Tuple[float, float] = (0.2, 1.5),
+        wet_range: Tuple[float, float] = (0.1, 0.5),
+    ) -> np.ndarray:
+        """
+        Convolve with synthetic RIR.
+        h[n] = w[n] · exp(−α·n/fs),  α = 6.91/RT60
+        y = (1−β)·x + β·(x∗h)
+        """
+        from scipy.signal import fftconvolve
+
+        rt60 = random.uniform(*rt60_range)
+        wet = random.uniform(*wet_range)
+
+        alpha = 6.91 / rt60
+        ir_len = int(rt60 * self.sr)
+        n = np.arange(ir_len, dtype=np.float32)
+        h = np.random.randn(ir_len).astype(np.float32) * np.exp(-alpha * n / self.sr)
+        h /= np.sqrt(np.sum(h ** 2) + 1e-8)
+
+        wet_signal = fftconvolve(audio, h, mode="same")
+        return (1 - wet) * audio + wet * wet_signal
+
+    def add_noise(
+        self, audio: np.ndarray,
+        snr_range: Tuple[float, float] = (20.0, 50.0),
+    ) -> np.ndarray:
+        """
+        Additive Gaussian noise at random SNR.
+        γ = RMS(x) / 10^(SNR/20),  y = x + γ·ε
+        """
+        snr_db = random.uniform(*snr_range)
+        rms = np.sqrt(np.mean(audio ** 2) + 1e-8)
+        noise_gain = rms / (10 ** (snr_db / 20))
+        noise = np.random.randn(len(audio)).astype(audio.dtype) * noise_gain
+        return audio + noise
+
+    def apply_eq(self, audio: np.ndarray) -> np.ndarray:
+        """
+        Random parametric EQ: 1–3 peaking biquad bands.
+        Each band: random f0 ∈ [60, 4000] Hz, G ∈ [−6, +6] dB, Q ∈ [0.5, 4.0].
+        """
+        from scipy.signal import sosfilt
+
+        n_bands = random.randint(1, 3)
+        for _ in range(n_bands):
+            f0 = random.uniform(60, 4000)
+            gain_db = random.uniform(-6, 6)
+            Q = random.uniform(0.5, 4.0)
+
+            A = 10 ** (gain_db / 40)
+            w0 = 2 * np.pi * f0 / self.sr
+            alpha_bq = np.sin(w0) / (2 * Q)
+
+            b0 = 1 + alpha_bq * A
+            b1 = -2 * np.cos(w0)
+            b2 = 1 - alpha_bq * A
+            a0 = 1 + alpha_bq / A
+            a1 = -2 * np.cos(w0)
+            a2 = 1 - alpha_bq / A
+
+            sos = np.array([[b0 / a0, b1 / a0, b2 / a0, 1.0, a1 / a0, a2 / a0]])
+            audio = sosfilt(sos, audio).astype(audio.dtype)
+
+        return audio
+
+    def apply_compression(
+        self, audio: np.ndarray,
+        threshold_range: Tuple[float, float] = (-30.0, -10.0),
+        ratio_range: Tuple[float, float] = (2.0, 8.0),
+    ) -> np.ndarray:
+        """
+        Soft dynamic range compression.
+        x_dB = 20·log10(|x|+ε)
+        y_dB = T + (x_dB − T) / R   for x_dB ≥ T
+        """
+        threshold = random.uniform(*threshold_range)
+        ratio = random.uniform(*ratio_range)
+
+        x_abs = np.abs(audio) + 1e-8
+        x_db = 20 * np.log10(x_abs)
+
+        above = x_db > threshold
+        y_db = x_db.copy()
+        y_db[above] = threshold + (x_db[above] - threshold) / ratio
+
+        gain_db = y_db - x_db
+        gain_linear = 10 ** (gain_db / 20)
+        return audio * gain_linear
+
+
+# ============================================================
+# 5b. DATASET
 # ============================================================
 
 class BassChunkDataset(Dataset):
@@ -476,6 +649,12 @@ class BassChunkDataset(Dataset):
         self.manifest = manifest
         self.config = config
         self.is_validation = is_validation
+
+        # Acoustic augmentor (training only)
+        if not is_validation and config.USE_ACOUSTIC_AUG:
+            self.augmentor = AcousticAugmentor(p=config.AUG_PROB)
+        else:
+            self.augmentor = None
 
         # Filter out very short stems
         self.entries = [
@@ -560,6 +739,10 @@ class BassChunkDataset(Dataset):
 
         try:
             audio, midi, sr = self._load_audio_and_midi(entry)
+
+            # ---- Acoustic augmentation (training only) ----
+            if self.augmentor is not None:
+                audio = self.augmentor(audio, sr)
 
             # ---- Resample for HCQT (22050 Hz) ----
             if sr != self.config.HCQT_SR:
@@ -1330,6 +1513,8 @@ if __name__ == "__main__":
     )
     parser.add_argument("--no_idmt", action="store_true", help="Disable IDMT data source")
     parser.add_argument("--no_aug", action="store_true", help="Disable augmented data source")
+    parser.add_argument("--no_acoustic_aug", action="store_true",
+                        help="Disable on-the-fly acoustic augmentation (reverb/noise/EQ/compression)")
     parser.add_argument(
         "--hf_cache_dir",
         type=str,
@@ -1396,6 +1581,7 @@ if __name__ == "__main__":
     config.USE_HCQT = not args.no_hcqt
     config.USE_IDMT = not args.no_idmt
     config.USE_AUGMENTED = not args.no_aug
+    config.USE_ACOUSTIC_AUG = not args.no_acoustic_aug
 
     # Log config
     logger.info("=" * 70)

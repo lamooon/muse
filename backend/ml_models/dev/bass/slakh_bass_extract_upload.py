@@ -20,7 +20,9 @@ Usage:
 from __future__ import annotations
 import os, sys, tarfile, yaml, json, argparse, logging, shutil, tempfile
 from typing import Optional
-from huggingface_hub import HfApi
+from huggingface_hub import HfApi, CommitOperationAdd
+
+COMMIT_BATCH = 50  # files per commit — 5130 total files / 50 = ~103 commits, well under 128/hr
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger(__name__)
@@ -113,20 +115,54 @@ def build_stem_map(splits: set) -> dict:
     log.info(f"Pass 1 done: {n_bass}/{n_total} tracks have bass stems")
     return stem_map
 
-# ── Pass 2: extract + upload ──────────────────────────────────────────────────
+# ── Pass 2: extract + batch upload ───────────────────────────────────────────
 def extract_and_upload(stem_map: dict, splits: set, done: set, dry_run: bool):
     """
     Stream tar again. For each matching bass FLAC/MIDI/metadata.yaml:
-    extract to tmpdir, upload to HF, delete. Max ~2 files on disk at once.
+    extract to tmpdir, stage for batch commit, delete after commit.
+    Uses create_commit() with COMMIT_BATCH files per commit to stay under
+    HF's 128 commits/hour rate limit (5130 files / 50 = ~103 commits total).
     """
     log.info("=== Pass 2: extract + upload bass stems ===")
     api    = HfApi()
     tmpdir = tempfile.mkdtemp(prefix="slakh_bass_")
     manifest = []
-
-    # Track per-track state: what we have on disk
-    # {(split,track): {"flac": path, "mid": path, "meta_bytes": bytes, "uploaded": bool}}
     state: dict = {}
+    pending_ops: list = []  # list of (local_path, hf_path)
+
+    def commit_pending(log_fh, force: bool = False):
+        if not pending_ops or (len(pending_ops) < COMMIT_BATCH and not force):
+            return
+        if dry_run:
+            for _, hf in pending_ops:
+                log.info(f"  [DRY] commit: {hf}")
+            for local, _ in pending_ops:
+                if os.path.exists(local):
+                    os.remove(local)
+            pending_ops.clear()
+            return
+        try:
+            operations = [
+                CommitOperationAdd(path_in_repo=hf, path_or_fileobj=local)
+                for local, hf in pending_ops
+            ]
+            api.create_commit(
+                repo_id=HF_REPO,
+                repo_type="dataset",
+                operations=operations,
+                commit_message=f"Add {len(operations)} bass stem files",
+            )
+            for local, hf in pending_ops:
+                mark_uploaded(hf, log_fh)
+                done.add(hf)
+            log.info(f"  Committed {len(pending_ops)} files ({len(done)} total uploaded)")
+        except Exception as e:
+            log.warning(f"  Batch commit failed: {e}")
+        finally:
+            for local, _ in pending_ops:
+                if os.path.exists(local):
+                    os.remove(local)
+            pending_ops.clear()
 
     def flush_track(split, track, log_fh):
         key = (split, track)
@@ -135,40 +171,22 @@ def extract_and_upload(stem_map: dict, splits: set, done: set, dry_run: bool):
         if not sid:
             return
 
-        files_to_upload = []
-        if st.get("flac") and os.path.exists(st["flac"]):
-            files_to_upload.append((st["flac"], f"{HF_PREFIX}/{split}/{track}/bass.flac"))
-        if st.get("mid") and os.path.exists(st["mid"]):
-            files_to_upload.append((st["mid"], f"{HF_PREFIX}/{split}/{track}/bass.mid"))
-        if st.get("meta") and os.path.exists(st["meta"]):
-            files_to_upload.append((st["meta"], f"{HF_PREFIX}/{split}/{track}/metadata.yaml"))
-
-        for local, hf_path in files_to_upload:
-            if hf_path in done:
-                os.remove(local)
-                continue
-            if dry_run:
-                log.info(f"  [DRY] {hf_path}")
-                os.remove(local)
-                continue
-            try:
-                api.upload_file(
-                    path_or_fileobj=local,
-                    path_in_repo=hf_path,
-                    repo_id=HF_REPO,
-                    repo_type="dataset",
-                )
-                mark_uploaded(hf_path, log_fh)
-                done.add(hf_path)
-            except Exception as e:
-                log.warning(f"  ERR {hf_path}: {e}")
-            finally:
-                if os.path.exists(local):
+        for file_key, hf_path in [
+            ("flac", f"{HF_PREFIX}/{split}/{track}/bass.flac"),
+            ("mid",  f"{HF_PREFIX}/{split}/{track}/bass.mid"),
+            ("meta", f"{HF_PREFIX}/{split}/{track}/metadata.yaml"),
+        ]:
+            local = st.get(file_key)
+            if local and os.path.exists(local):
+                if hf_path in done:
                     os.remove(local)
+                else:
+                    pending_ops.append((local, hf_path))
 
         state.pop(key, None)
+        commit_pending(log_fh)  # commits if batch is full
 
-    n_uploaded = n_skip = 0
+    n_staged = n_skip = 0
 
     with open(LOG_FILE, "a") as log_fh, tarfile.open(TAR_PATH, "r:gz") as tar:
         for member in tar:
@@ -183,9 +201,8 @@ def extract_and_upload(stem_map: dict, splits: set, done: set, dry_run: bool):
             key = (split, track)
             sid = stem_map.get(key)
             if sid is None:
-                continue  # no bass stem in this track
+                continue
 
-            # Check if already fully uploaded
             hf_flac = f"{HF_PREFIX}/{split}/{track}/bass.flac"
             hf_mid  = f"{HF_PREFIX}/{split}/{track}/bass.mid"
             hf_meta = f"{HF_PREFIX}/{split}/{track}/metadata.yaml"
@@ -199,7 +216,6 @@ def extract_and_upload(stem_map: dict, splits: set, done: set, dry_run: bool):
                         with open(local, "wb") as out:
                             out.write(f.read())
                         state.setdefault(key, {})["meta"] = local
-                        # Add to manifest
                         manifest.append({
                             "split": split, "track": track, "stem_id": sid,
                             "hf_audio": hf_flac, "hf_midi": hf_mid,
@@ -222,9 +238,9 @@ def extract_and_upload(stem_map: dict, splits: set, done: set, dry_run: bool):
                         with open(local, "wb") as out:
                             shutil.copyfileobj(f, out)
                     state.setdefault(key, {})["flac"] = local
-                    n_uploaded += 1
-                    if n_uploaded % 50 == 0:
-                        log.info(f"  Progress: {n_uploaded} bass FLACs staged/uploaded")
+                    n_staged += 1
+                    if n_staged % 50 == 0:
+                        log.info(f"  Progress: {n_staged} bass FLACs staged")
                 else:
                     n_skip += 1
                 flush_track(split, track, log_fh)
@@ -243,8 +259,11 @@ def extract_and_upload(stem_map: dict, splits: set, done: set, dry_run: bool):
                     n_skip += 1
                 flush_track(split, track, log_fh)
 
+        # Flush any remaining files
+        commit_pending(log_fh, force=True)
+
     shutil.rmtree(tmpdir, ignore_errors=True)
-    log.info(f"Pass 2 done: {n_uploaded} new, {n_skip} skipped")
+    log.info(f"Pass 2 done: {n_staged} new FLACs staged, {n_skip} skipped")
     return manifest
 
 # ── Main ──────────────────────────────────────────────────────────────────────

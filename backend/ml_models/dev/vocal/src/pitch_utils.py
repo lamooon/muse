@@ -168,3 +168,88 @@ def expected_value_f0(pitch_logits, frame_probs, frame_thresh=0.25, min_pitch=21
     expected_midi = torch.where(is_voiced, expected_midi, torch.zeros_like(expected_midi))
 
     return expected_hz, expected_midi, is_voiced
+
+
+def viterbi_decode_pitch(pitch_logits, frame_probs, frame_thresh=0.25,
+                         min_pitch=21, transition_lambda=5.0,
+                         jump_penalty=20.0, voicing_cost=8.0):
+    """
+    Viterbi pitch tracking with 89 states (88 pitch + 1 unvoiced).
+
+    Args:
+        pitch_logits: [T, 89] raw logits
+        frame_probs: [T] sigmoid frame probabilities
+        transition_lambda: cost multiplier for pitch transitions
+        jump_penalty: extra cost per semitone beyond 1 for large jumps
+        voicing_cost: fixed cost for transitioning between voiced/unvoiced
+
+    Returns:
+        decoded_midi: [T] float numpy array of continuous MIDI values (0 = unvoiced)
+        decoded_hz: [T] float numpy array of Hz (0 = unvoiced)
+        is_voiced: [T] boolean numpy array
+    """
+    T, num_classes = pitch_logits.shape
+    assert num_classes == 89
+
+    softmax = F.softmax(pitch_logits, dim=-1).cpu().numpy()
+    frame_p = frame_probs.cpu().numpy()
+
+    N = 89  # 88 pitch + 1 unvoiced
+
+    # Observation costs: symmetric formulation combining pitch head + frame head
+    obs_cost = np.zeros((T, N), dtype=np.float32)
+    voiced_sum = softmax[:, 1:].sum(axis=1, keepdims=True)
+    voiced_norm = softmax[:, 1:] / (voiced_sum + 1e-10)
+
+    # Pitched: -log(P_pitch_bin * P_frame_voiced)
+    obs_cost[:, :88] = -np.log(voiced_norm + 1e-10) - np.log(frame_p[:, None] + 1e-10)
+    # Unvoiced: -log(P_pitch_unvoiced * P_frame_unvoiced)
+    obs_cost[:, 88] = -np.log(softmax[:, 0] + 1e-10) - np.log(1.0 - frame_p + 1e-10)
+
+    # Transition costs (precomputed)
+    trans = np.zeros((N, N), dtype=np.float32)
+    for i in range(88):
+        for j in range(88):
+            delta = abs(i - j)
+            if delta <= 1:
+                trans[i, j] = transition_lambda * (delta ** 2)
+            else:
+                trans[i, j] = transition_lambda * 1.0 + jump_penalty * (delta - 1)
+        trans[i, 88] = voicing_cost
+        trans[88, i] = voicing_cost
+    trans[88, 88] = 0.0
+
+    # Viterbi forward pass (vectorized over states)
+    V = np.full((T, N), np.inf, dtype=np.float32)
+    backptr = np.zeros((T, N), dtype=np.int32)
+    V[0] = obs_cost[0]
+
+    for t in range(1, T):
+        cost_matrix = V[t-1, :, None] + trans  # [from_state, to_state]
+        V[t] = cost_matrix.min(axis=0) + obs_cost[t]
+        backptr[t] = cost_matrix.argmin(axis=0)
+
+    # Backtrace
+    states = np.zeros(T, dtype=np.int32)
+    states[-1] = np.argmin(V[-1])
+    for t in range(T - 2, -1, -1):
+        states[t] = backptr[t + 1, states[t + 1]]
+
+    # Convert to continuous MIDI using expected-value in +/-1 bin neighborhood
+    decoded_midi = np.zeros(T, dtype=np.float32)
+    decoded_hz = np.zeros(T, dtype=np.float32)
+    is_voiced = states < 88
+
+    for t in range(T):
+        if not is_voiced[t]:
+            continue
+        center = states[t]
+        lo = max(0, center - 1)
+        hi = min(87, center + 1)
+        local_probs = softmax[t, lo+1:hi+2]  # +1 because idx 0 is unvoiced
+        local_probs = local_probs / (local_probs.sum() + 1e-10)
+        local_midi = np.arange(lo, hi + 1, dtype=np.float32) + min_pitch
+        decoded_midi[t] = (local_probs * local_midi).sum()
+        decoded_hz[t] = 440.0 * (2.0 ** ((decoded_midi[t] - 69.0) / 12.0))
+
+    return decoded_midi, decoded_hz, is_voiced

@@ -25,6 +25,167 @@ All paths relative to repo root. Working directory for commands: `backend/ml_mod
 
 ---
 
+## Task 0: Run Basic Pitch Baseline on All Test Sets
+
+Establish a proper instrument-agnostic baseline by running Spotify's Basic Pitch on MIR-ST500, DALI, and MedleyDB test splits. This gives apples-to-apples note F1 comparison across all datasets. Also document all baselines in one place.
+
+**Files:**
+- Create: `backend/ml_models/dev/vocal/scripts/run_basic_pitch_baseline.py`
+- Modify: `backend/ml_models/dev/vocal/TRAINING_REPORT.md`
+
+- [ ] **Step 1: Install basic-pitch**
+
+Run: `pip install basic-pitch`
+
+- [ ] **Step 2: Write baseline evaluation script**
+
+```python
+"""Run Basic Pitch on the vocal test set and compute note F1 metrics."""
+import json
+import sys
+import os
+import numpy as np
+from pathlib import Path
+
+# basic-pitch for inference
+from basic_pitch.inference import predict as bp_predict
+from basic_pitch import ICASSP_2022_MODEL_PATH
+
+# mir_eval for note metrics
+import mir_eval
+
+
+def load_test_manifest(data_dir, split='test'):
+    """Load test split manifest."""
+    manifest_path = os.path.join(data_dir, 'splits', f'{split}.json')
+    with open(manifest_path) as f:
+        return json.load(f)
+
+
+def run_basic_pitch(audio_path):
+    """Run Basic Pitch on an audio file, return list of (onset, offset, pitch_hz)."""
+    model_output, midi_data, note_events = bp_predict(audio_path)
+    # note_events is a list of (start_time, end_time, pitch_midi, amplitude, pitch_bends)
+    notes = []
+    for event in note_events:
+        onset = event[0]
+        offset = event[1]
+        midi = event[2]
+        hz = 440.0 * (2.0 ** ((midi - 69.0) / 12.0))
+        notes.append((onset, offset, hz))
+    return notes
+
+
+def evaluate_notes(pred_notes, ref_notes, onset_tol=0.05, pitch_tol=50):
+    """Compute note-level metrics using mir_eval."""
+    if not pred_notes or not ref_notes:
+        return {'precision': 0.0, 'recall': 0.0, 'f1': 0.0}
+
+    ref_intervals = np.array([(n[0], n[1]) for n in ref_notes])
+    ref_pitches = np.array([n[2] for n in ref_notes])
+    pred_intervals = np.array([(n[0], n[1]) for n in pred_notes])
+    pred_pitches = np.array([n[2] for n in pred_notes])
+
+    p, r, f1, _ = mir_eval.transcription.precision_recall_f1_overlap(
+        ref_intervals, ref_pitches,
+        pred_intervals, pred_pitches,
+        onset_tolerance=onset_tol,
+        pitch_tolerance=pitch_tol,
+    )
+    return {'precision': p, 'recall': r, 'f1': f1}
+
+
+def main():
+    data_dir = os.environ.get('DATA_DIR', './data')
+    manifest = load_test_manifest(data_dir)
+
+    per_dataset = {}
+    all_f1s = []
+
+    for entry in manifest:
+        audio_path = os.path.join(data_dir, entry['audio'])
+        label_path = os.path.join(data_dir, entry['label'])
+        source = entry.get('source', 'unknown')
+
+        if not os.path.exists(audio_path):
+            continue
+
+        # Load reference notes from CSV
+        import csv
+        ref_notes = []
+        with open(label_path) as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                ref_notes.append((
+                    float(row['onset_sec']),
+                    float(row['offset_sec']),
+                    float(row['pitch_hz']),
+                ))
+
+        # Run Basic Pitch
+        try:
+            pred_notes = run_basic_pitch(audio_path)
+        except Exception as e:
+            print(f"  SKIP {audio_path}: {e}")
+            continue
+
+        metrics = evaluate_notes(pred_notes, ref_notes)
+        all_f1s.append(metrics['f1'])
+
+        if source not in per_dataset:
+            per_dataset[source] = []
+        per_dataset[source].append(metrics['f1'])
+
+        print(f"  [{source}] {os.path.basename(audio_path)}: F1={metrics['f1']:.4f}")
+
+    print(f"\n=== Basic Pitch Baseline Results ===")
+    print(f"Overall Note F1: {np.mean(all_f1s):.4f} (n={len(all_f1s)})")
+    for ds in sorted(per_dataset):
+        vals = per_dataset[ds]
+        print(f"  [{ds}] Note F1: {np.mean(vals):.4f} (n={len(vals)})")
+
+
+if __name__ == '__main__':
+    main()
+```
+
+- [ ] **Step 3: Run on test set**
+
+Run: `cd backend/ml_models/dev/vocal && python scripts/run_basic_pitch_baseline.py`
+
+Record per-dataset note F1 for MIR-ST500, DALI, MedleyDB.
+
+- [ ] **Step 4: Document all vocal baselines in TRAINING_REPORT.md**
+
+Add a consolidated baselines section:
+
+```markdown
+## Vocal Transcription Baselines
+
+### Pitch Estimation (frame-level, no note segmentation)
+| System | MIR-ST500 RPA | MIR-1K RPA | Task |
+|--------|--------------|------------|------|
+| CREPE (Kim 2018) | 81.61% | 91.05% | Pitch only |
+| RMVPE (2023) | 93.62% | — | Pitch only |
+
+### Note Transcription (onset + pitch + offset)
+| System | MIR-ST500 | DALI | MedleyDB | Overall |
+|--------|-----------|------|----------|---------|
+| Basic Pitch (Bittner 2022) | TBD | TBD | TBD | ~0.52 (Molina) |
+| MT3 (Gardner 2022) | — | — | — | 0.62 (Slakh multi-inst) |
+| **Muse v8.1** | **0.8978** | **0.6788** | **0.5929** | **0.7086** |
+| **Muse v9 (target)** | **≥0.89** | **TBD** | **TBD** | **≥0.71** |
+```
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add backend/ml_models/dev/vocal/scripts/run_basic_pitch_baseline.py backend/ml_models/dev/vocal/TRAINING_REPORT.md
+git commit -m "feat(vocal): add Basic Pitch baseline script + consolidated baselines table"
+```
+
+---
+
 ## Task 1: RPA + RCA Metric Functions
 
 Create the core metric functions that will be used to measure progress throughout.

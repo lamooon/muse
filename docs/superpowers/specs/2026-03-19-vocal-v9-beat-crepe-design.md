@@ -229,6 +229,51 @@ This phase uses GPU time and is the fallback.
 3. **Note F1 >= 0.71** maintained (no regression from v8.1's 0.7086)
 4. **Per-dataset**: MIR-ST500 note F1 >= 0.89, MedleyDB pitch accuracy improvement
 
+## Diagnostic Protocol: If It Regresses, Measure Don't Guess
+
+The v8.3/v8.4 pattern: change something, measure end-to-end, see regression, try something else. This wastes GPU time and gives no insight into *why*. Instead:
+
+### Ablation structure for Phase 1
+
+Phase 1 has three independent components. Measure each in isolation:
+
+| Experiment | What changes | What stays | Metric |
+|-----------|-------------|-----------|--------|
+| A1: Expected-value only | Continuous F0 from softmax | No Viterbi, argmax note extraction | RPA, pitch_accuracy |
+| A2: Viterbi only | Viterbi on argmax bins | No expected-value, integer bins | RPA, pitch_accuracy |
+| A3: Viterbi + expected-value | Both | Full Phase 1 pipeline | RPA, pitch_accuracy |
+| A4: Voicing threshold sweep | frame_thresh 0.15-0.45, step 0.05 | Everything else at best Phase 1 config | RPA, note F1 (check tradeoff) |
+
+Each experiment runs on the same v8.1 best.pt checkpoint on the same test set. No GPU needed — all inference-time. Results go in a table. If A3 < A1, Viterbi is hurting — investigate lambda. If A1 ~= baseline, the softmax distributions don't have sub-semitone information — Phase 3 is needed.
+
+### Ablation structure for Phase 2 (AbS)
+
+| Experiment | What changes | Metric |
+|-----------|-------------|--------|
+| B1: Harmonic scoring, integer perturbations | Replace chroma with harmonics, keep +/-1 semitone only | note F1 delta |
+| B2: Harmonic scoring, continuous perturbations | Harmonics + sub-semitone deltas | note F1 delta |
+| B3: Two-pass (octave + fine) | Full Phase 2 | note F1 delta |
+| B4: Chroma scoring, continuous perturbations | Keep old chroma, add sub-semitone deltas | note F1 delta (isolates scoring vs perturbation impact) |
+
+B1 vs B4 tells you: is harmonic scoring better than chroma? B2 vs B1 tells you: do continuous perturbations help? Each experiment is fast (minutes per test set, no GPU).
+
+### Ablation structure for Phase 3 (if needed)
+
+If Phase 1+2 don't reach RPA > 81.61%, diagnose before retraining:
+
+| Diagnostic | Question answered |
+|-----------|-----------------|
+| Per-frame error histogram | Where are the remaining pitch errors? Transition frames? Specific pitch ranges? Specific datasets? |
+| Softmax entropy analysis | Are errors from low-confidence frames (spread distribution) or high-confidence wrong frames (model is confidently wrong)? |
+| Pitch confusion matrix | What pitches get confused? Adjacent semitones? Octave errors? Specific intervals? |
+| Layer-wise probe | Freeze encoder, train just pitch head variants (deeper, wider, conv1d context). Which architectural change helps? Test 1 change at a time, 10 epochs each. |
+
+The layer-wise probe uses GPU but is cheap (10 epochs, frozen encoder = fast). One variable at a time, always.
+
+### Rule
+
+**Never change more than one variable per experiment.** If an experiment regresses, the cause is identified. If it improves, the contribution is isolated. Log every experiment in TRAINING_REPORT.md with exact config diff.
+
 ## Evaluation Plan
 
 1. Run v8.1 best.pt with current eval (baseline numbers, should match v8.1 report)

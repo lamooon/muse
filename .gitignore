@@ -44,6 +44,7 @@ backend/ml_models/dev/**/*.tar
 backend/ml_models/dev/**/*.flac
 backend/ml_models/dev/**/*.wav
 backend/ml_models/dev/**/*.mid
+backend/ml_models/dev/**/*.zip
 backend/ml_models/dev/**/checkpoints*/
 backend/ml_models/dev/**/comparison_models/
 backend/ml_models/dev/**/bass_dataset_ready/

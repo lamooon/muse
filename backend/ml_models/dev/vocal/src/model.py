@@ -253,12 +253,44 @@ class FocalLoss(nn.Module):
         return focal.mean()
 
 
+class GaussianPitchLoss(nn.Module):
+    """Cross-entropy with Gaussian label smoothing for pitch.
+
+    Instead of uniform smoothing, spreads credit to nearby semitones
+    using a Gaussian kernel. Being 1 semitone off is penalised less
+    than being an octave off — matching how CREPE handles pitch targets.
+    """
+
+    def __init__(self, num_classes=89, sigma=1.0, ignore_index=-1):
+        super().__init__()
+        self.ignore_index = ignore_index
+        bins = torch.arange(num_classes).float()
+        diff = bins.unsqueeze(0) - bins.unsqueeze(1)  # (C, C)
+        kernel = torch.exp(-diff ** 2 / (2 * sigma ** 2))
+        kernel = kernel / kernel.sum(dim=1, keepdim=True)
+        self.register_buffer('kernel', kernel)
+
+    def forward(self, logits, targets):
+        valid = targets != self.ignore_index
+        if not valid.any():
+            return torch.tensor(0.0, device=logits.device, requires_grad=True)
+        logits = logits[valid]
+        targets = targets[valid]
+        soft_labels = self.kernel[targets]  # (N, C)
+        log_probs = F.log_softmax(logits, dim=-1)
+        return -(soft_labels * log_probs).sum(dim=-1).mean()
+
+
 class TranscriptionLoss(nn.Module):
     def __init__(self, w_onset=1.0, w_pitch=1.0, w_frame=0.5,
-                 onset_alpha=0.85, onset_gamma=2.0, label_smoothing=0.05):
+                 onset_alpha=0.85, onset_gamma=2.0, label_smoothing=0.05,
+                 pitch_sigma=0.0):
         super().__init__()
         self.onset_loss = FocalLoss(onset_alpha, onset_gamma)
-        self.pitch_loss = nn.CrossEntropyLoss(label_smoothing=label_smoothing, ignore_index=-1)
+        if pitch_sigma > 0:
+            self.pitch_loss = GaussianPitchLoss(num_classes=89, sigma=pitch_sigma)
+        else:
+            self.pitch_loss = nn.CrossEntropyLoss(label_smoothing=label_smoothing, ignore_index=-1)
         self.w_onset = w_onset
         self.w_pitch = w_pitch
         self.w_frame = w_frame

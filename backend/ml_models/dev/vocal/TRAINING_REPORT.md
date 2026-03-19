@@ -306,7 +306,7 @@ Uploaded to HF: `checkpoints/v8/best.pt` (1.53 GB)
 
 ---
 
-## v8.2 — AbS Fixes (pending)
+## v8.2 — AbS Fixes (2026-03-18)
 
 ### Problem analysis
 AbS consistently regresses. Root causes identified:
@@ -330,9 +330,58 @@ AbS consistently regresses. Root causes identified:
 - Iterations 5→3: 1.67x
 - **Estimated total: ~8-10h AbS → ~30-60 min**
 
-### Targets
-- AbS delta note_f1 ≥ 0.000 (stop regressing; any positive delta is a win)
-- Overall note_f1 ≥ 0.72
+### Results (v8.2 — 2026-03-18)
+
+Ran on weaker best.pt (0.6872 base, from accidental resume — not the true v8.1 checkpoint).
+
+| Metric | Before AbS | After AbS | Delta |
+|--------|-----------|-----------|-------|
+| note_f1 | 0.6872 | 0.6877 | **+0.0005** |
+| note_precision | 0.8442 | 0.8445 | +0.0003 |
+| note_recall | 0.7051 | 0.7054 | +0.0003 |
+
+**AbS stopped regressing** — first positive delta (+0.0005). Confirms the 4 fixes work directionally. Full effect untested on the stronger v8.1 model (0.7086).
+
+Completed in ~7 min (was ~8-10h before).
+
+---
+
+## v8.3 — Aggressive Hyperparam Sweep (2026-03-18, FAILED)
+
+### Changes from v8.1
+1. `--dropout 0.2` (was 0.1)
+2. `--w_pitch 2.0` (was 1.0)
+3. `--frame_threshold 0.35` (was 0.25)
+
+### Results
+Early stopping at epoch 8 (best = epoch 1). All three changes together destabilised training.
+
+| Metric | v8.1 | v8.3 |
+|--------|------|------|
+| note_f1 | **0.7086** | 0.6930 |
+| pitch_accuracy (MIR-ST500) | **0.7655** | 0.2075 |
+| frame_recall | 0.83-0.95 | 1.0000 (degenerate) |
+| onset_f1 | 0.22 | 0.023 |
+
+**Post-mortem**: Frame head saturated (recall=1.0, precision=0.04), pitch head collapsed (13% accuracy), onset head failed. Changing 3 hyperparams at once was too aggressive. Lesson: change one variable at a time.
+
+---
+
+## v8.4 — Gaussian Pitch Label Smoothing (pending)
+
+### Changes from v8.1
+1. **Gaussian pitch label smoothing (sigma=1.0)** — Instead of uniform label smoothing (0.05), spread credit to adjacent semitones via Gaussian kernel. Being 1 semitone off is penalised less than being an octave off. Inspired by CREPE's approach to pitch targets.
+2. **Epochs 40 → 60, patience 7 → 10** — more room to converge with the new loss landscape.
+3. All other params identical to v8.1 (dropout=0.1, w_pitch=1.0, frame_threshold=0.25, w_onset=15.0).
+
+### Target
+- Beat CREPE RPA 81.61% on MIR-ST500 (current v8.1: 76.55%)
+- Maintain note_f1 ≥ 0.71
+
+### Command
+```bash
+sbatch run_v8.4.sh
+```
 
 ---
 
@@ -384,7 +433,9 @@ mir_eval tolerances: 50ms onset, 50 cents pitch.
 |---------|-----|-----------------|----------------|-------|-------|
 | v7 | 100 | 0.687 | 0.683 | -0.004 | baseline AbS run |
 | v8.1 | 100 | 0.7086 | 0.6981 | -0.0104 | AbS regressed; root causes fixed in v8.2 |
-| v8.2 | 100 | — | — | — | pending |
+| v8.2 | 100 | 0.6872 | 0.6877 | **+0.0005** | first positive delta (on weaker model) |
+| v8.3 | 100 | 0.6930 | 0.6930 | +0.0000 | degenerate model, AbS had nothing to fix |
+| v8.4 | 100 | — | — | — | pending (Gaussian pitch smoothing) |
 
 Per-dataset (MIR-ST500 / DALI / MedleyDB) deltas: fill separately after each run.
 

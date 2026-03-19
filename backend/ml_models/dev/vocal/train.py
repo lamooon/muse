@@ -78,6 +78,8 @@ def get_config():
     p.add_argument("--w_frame", type=float, default=0.5)
     p.add_argument("--focal_alpha", type=float, default=0.85)
     p.add_argument("--focal_gamma", type=float, default=2.0)
+    p.add_argument("--pitch_sigma", type=float, default=0.0,
+                   help="Gaussian pitch label smoothing sigma (semitones). 0=uniform smoothing.")
 
     # Eval thresholds
     p.add_argument("--onset_threshold", type=float, default=0.45)
@@ -801,6 +803,7 @@ def main():
     criterion = TranscriptionLoss(
         w_onset=cfg.w_onset, w_pitch=cfg.w_pitch, w_frame=cfg.w_frame,
         onset_alpha=cfg.focal_alpha, onset_gamma=cfg.focal_gamma,
+        pitch_sigma=cfg.pitch_sigma,
     ).to(device)
 
     scaler = GradScaler(enabled=cfg.fp16)

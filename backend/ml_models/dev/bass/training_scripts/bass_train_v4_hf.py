@@ -1054,9 +1054,9 @@ class BassTranscriberV4(nn.Module):
         if self.mert is None:
             raise RuntimeError("MERT not loaded. Call load_mert() first.")
 
-        # Extract MERT features (frozen)
-        with torch.no_grad():
-            mert_out = self.mert(waveform).last_hidden_state  # [B, T_mert, 1024]
+        # Extract MERT features (frozen, fp32 — MERT conv layers don't support fp16)
+        with torch.no_grad(), torch.cuda.amp.autocast(enabled=False):
+            mert_out = self.mert(waveform.float()).last_hidden_state  # [B, T_mert, 1024]
         mert_feat = self.mert_proj(mert_out)  # [B, T_mert, hidden_dim]
 
         if self.use_hcqt and hcqt is not None:
@@ -1292,6 +1292,7 @@ def train(config: Config, args):
     ).to(device)
 
     model.load_mert()
+    model.mert.to(device)  # MERT loaded on CPU by from_pretrained — move to GPU
 
     # Count trainable parameters
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)

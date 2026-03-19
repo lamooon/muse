@@ -8,6 +8,10 @@
 
 **MERT model ID mismatch:** `bass_train_v4_hf.py` uses `MERT-v1-330M` (1024-dim) while `inference.py` loads `MERT-v1-95M` (768-dim). This must be reconciled before Bass V5 retraining — update inference code to match whatever MERT variant is used for training.
 
+**MERT sample rate mismatch:** `bass_train_v4_hf.py` feeds MERT at 16kHz (`SAMPLE_RATE = 16000`) while `inference.py` uses 24kHz (`mert_sample_rate = 24000`). This is intertwined with the model ID choice — MERT-v1-330M and MERT-v1-95M may expect different sample rates. Both mismatches must be resolved together before V5 retraining.
+
+**Vocal architecture:** The current prod model (`VocalTranscriber`: CNN+BiLSTM, 48 pitch bins, 50fps, mel input at 16kHz) differs from the dev training architecture (`VocalTranscriptionModel`: MERT + U-Net + Conformer, 88 pitch bins, 100fps, 24kHz). This spec's TTA design targets the **prod architecture** (48 bins, 50fps). If Vocal V9 changes architecture, TTA parameters (bin count, frame rate, input pipeline) must be updated accordingly.
+
 ---
 
 ## Overview
@@ -278,7 +282,9 @@ Fine-tune a DDSP (Differentiable Digital Signal Processing) model on real bass r
 Phase 1: Prepare DDSP training data
     Load 17 IDMT bass tracks
       ↓
-    Extract f0 (from audio via CREPE, or from XML annotations)
+    Extract f0 from audio via CREPE (not from XML annotations — DDSP
+      needs continuous frame-level f0 with natural micro-variations,
+      not discrete note events)
     Extract loudness (A-weighted dB)
     Extract audio frames (aligned with f0/loudness)
       ↓
@@ -404,7 +410,7 @@ Demucs separation (existing, unchanged)
 For each stem (bass, vocals):
   TTA: pitch-shift to [-2, -1, 0, +1, +2] semitones
   Run model on all 5 versions
-  Aggregate soft probabilities (confidence-weighted)
+  Aggregate soft probabilities (uniform-weighted average)
   ↓
   Existing post-processing (NMS, thresholding, note extraction)
   ↓

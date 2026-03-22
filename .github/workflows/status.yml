@@ -2,6 +2,11 @@ name: GPU Farm Status
 
 on:
   workflow_dispatch:
+    inputs:
+      cancel_job:
+        description: 'SLURM job ID to cancel (optional)'
+        required: false
+        type: string
 
 env:
   REPO_PATH: /userhome/cs/u3571824/fyp/muse
@@ -10,6 +15,13 @@ jobs:
   status:
     runs-on: self-hosted
     steps:
+      - name: Cancel job (if requested)
+        if: inputs.cancel_job != ''
+        run: |
+          echo "Cancelling SLURM job ${{ inputs.cancel_job }}"
+          scancel ${{ inputs.cancel_job }}
+          sleep 2
+
       - name: SLURM queue
         run: squeue -u u3571824 -o "%.10i %.20j %.8T %.10M %.6D %R"
 

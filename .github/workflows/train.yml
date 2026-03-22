@@ -1,0 +1,38 @@
+name: GPU Farm Training
+
+on:
+  push:
+
+env:
+  REPO_PATH: /userhome/cs/u3571824/fyp/muse
+
+jobs:
+  train:
+    runs-on: self-hosted
+    steps:
+      - name: Pull latest
+        run: cd $REPO_PATH && git pull
+
+      - name: Detect instrument and submit
+        run: |
+          cd $REPO_PATH
+          MSG=$(git log -1 --pretty=%s)
+          echo "Commit: $MSG"
+
+          if [[ "$MSG" == *"[skip train]"* ]]; then
+            echo "Skipping: [skip train] found"
+            exit 0
+          fi
+
+          if [[ "$MSG" =~ \(drum\) ]]; then
+            echo "→ Submitting drum training"
+            cd backend/ml_models/dev/drum/training_scripts/v2.2 && sbatch run.sh
+          elif [[ "$MSG" =~ \(bass\) ]]; then
+            echo "→ Submitting bass training"
+            cd backend/ml_models/dev/bass && sbatch run.sh
+          elif [[ "$MSG" =~ \(chords\) ]]; then
+            echo "→ Submitting chords training"
+            cd backend/ml_models/dev/chords && sbatch run.sh
+          else
+            echo "→ No training scope detected, skipping"
+          fi

@@ -1,0 +1,20 @@
+name: GPU Farm Status
+
+on:
+  workflow_dispatch:
+
+env:
+  REPO_PATH: /userhome/cs/u3571824/fyp/muse
+
+jobs:
+  status:
+    runs-on: self-hosted
+    steps:
+      - name: SLURM queue
+        run: squeue -u u3571824 -o "%.10i %.20j %.8T %.10M %.6D %R"
+
+      - name: Recent SLURM history
+        run: sacct -u u3571824 --starttime=$(date -d '3 days ago' +%Y-%m-%d 2>/dev/null || date -v-3d +%Y-%m-%d) --format=JobID,JobName,State,Elapsed,ExitCode -X 2>/dev/null || echo "sacct not available on gate node"
+
+      - name: GPU usage
+        run: sinfo -p batch --format="%P %a %D %t %G" 2>/dev/null || echo "sinfo not available"

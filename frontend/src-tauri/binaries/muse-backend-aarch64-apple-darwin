@@ -1,0 +1,4 @@
+#!/bin/sh
+# Placeholder sidecar for local Tauri dev. CI replaces this with the real PyInstaller binary.
+cd "$(dirname "$0")/../../../backend" || exit 1
+exec python3 muse_app_entry.py "$@"

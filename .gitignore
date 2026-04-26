@@ -1,0 +1,80 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+
+# Environments
+.venv/
+env/
+venv/
+ENV/
+*.env
+
+# Django
+*.log
+*.pot
+*.pyc
+db.sqlite3
+media/
+staticfiles/
+*.migrations/
+
+# Jupyter / VSCode
+.ipynb_checkpoints/
+.vscode/
+*.swp
+
+# Mac / Linux
+.DS_Store
+*.pid
+
+# Output artifacts
+/media/outputs/
+/documentation/
+/node_modules/
+/.next/
+/referencepaper/
+/transcription_results/
+
+# Backend specific - track dev/ code but not weights/checkpoints/data
+backend/ml_models/dev/**/*.pth
+backend/ml_models/dev/**/*.pt
+backend/ml_models/dev/**/*.safetensors
+backend/ml_models/dev/**/*.h5
+backend/ml_models/dev/**/*.npz
+backend/ml_models/dev/**/*.tar
+backend/ml_models/dev/**/*.flac
+backend/ml_models/dev/**/*.wav
+backend/ml_models/dev/**/*.mid
+backend/ml_models/dev/**/*.zip
+backend/ml_models/dev/**/checkpoints*/
+backend/ml_models/dev/**/comparison_models/
+backend/ml_models/dev/**/bass_dataset_ready/
+backend/ml_models/dev/**/data/
+backend/ml_models/dev/**/outputs/
+backend/ml_models/dev/**/slurm_*.log
+backend/ml_models/dev/**/uploaded.log
+backend/ml_models/dev/**/improvements/
+backend/ml_models/dev/**/debugs/
+backend/ml_models/prod/weights/
+backend/ml_models/prod/__pycache__/
+backend/ml_models/prod/beats/__pycache__/
+backend/ml_models/__pycache__/
+backend/test_output/
+backend/media/
+backend/*.wav
+backend/*.mp3
+backend/test_*.py
+backend/debug_*.py
+backend/test_audio/
+
+# IDE
+.idea/
+
+# SLURM logs
+backend/ml_models/dev/**/logs/
+
+# Audio files (repo root)
+*.mp3
+*.wav
+*.flac

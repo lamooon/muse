@@ -1,0 +1,4 @@
+# Ignore real PyInstaller outputs; commit only stub shell scripts.
+muse-backend-x86_64-apple-darwin
+muse-backend-x86_64-pc-windows-msvc.exe
+muse-backend-x86_64-unknown-linux-gnu

@@ -5,6 +5,8 @@ API views for audio upload and transcription.
 
 import os
 import json
+import shutil
+import tempfile
 import time as time_mod
 import uuid
 import threading
@@ -320,6 +322,12 @@ class ExportCorrectedView(APIView):
         stem = serializer.validated_data["stem"]
         notes = serializer.validated_data["notes"]
         bpm = serializer.validated_data.get("bpm", 120)
+        # MIDI stores tempo as integer microseconds-per-quarter, so a
+        # write/read round-trip drifts a clean 144 BPM into 144.00023…
+        # The frontend reads the drifted value back from MIDI and posts
+        # it here. Snap near-integer BPMs to match detect_bpm()'s rounding.
+        if abs(bpm - round(bpm)) < 0.01:
+            bpm = float(round(bpm))
         title = serializer.validated_data.get("title", "")
 
         job_dir = os.path.join(settings.MEDIA_ROOT, "jobs", job_id)
@@ -343,7 +351,12 @@ class ExportCorrectedView(APIView):
         midi_path = os.path.join(job_dir, f"{stem}_corrected.mid")
         try:
             pm = pretty_midi.PrettyMIDI(initial_tempo=bpm)
-            instrument = pretty_midi.Instrument(program=0, name=stem)
+            # Mark drum instruments so the renderer routes through
+            # _build_drum_part (PercussionChord, voices, x-noteheads)
+            # instead of treating GM drum pitches as pitched Notes.
+            instrument = pretty_midi.Instrument(
+                program=0, name=stem, is_drum=(stem == "drums"),
+            )
             for note in notes:
                 instrument.notes.append(
                     pretty_midi.Note(
@@ -362,16 +375,22 @@ class ExportCorrectedView(APIView):
             )
 
         # --- Build MusicXML via midi_to_musicxml (preserves BPM, title, clef) ---
+        # midi_to_musicxml hardcodes its output filename to {stem}.musicxml.
+        # Writing into job_dir directly would clobber the original
+        # bass.musicxml / vocals.musicxml that the frontend still requests
+        # when switching tabs. Render into a temp dir first, then copy out
+        # to {stem}_corrected.musicxml so the original is preserved.
+        corrected_xml = os.path.join(job_dir, f"{stem}_corrected.musicxml")
         try:
-            xml_path = midi_to_musicxml(
-                midi_path, job_dir, stem,
-                song_title=song_title,
-                tempo_bpm=bpm,
-            )
-            # midi_to_musicxml writes to {stem}.musicxml — rename to corrected
-            corrected_xml = os.path.join(job_dir, f"{stem}_corrected.musicxml")
-            if xml_path and os.path.exists(xml_path) and xml_path != corrected_xml:
-                os.replace(xml_path, corrected_xml)
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                tmp_xml = midi_to_musicxml(
+                    midi_path, tmp_dir, stem,
+                    song_title=song_title,
+                    tempo_bpm=bpm,
+                )
+                if not tmp_xml or not os.path.exists(tmp_xml):
+                    raise RuntimeError("midi_to_musicxml returned no file")
+                shutil.copy2(tmp_xml, corrected_xml)
             xml_path = corrected_xml
         except Exception as exc:
             return Response(

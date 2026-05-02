@@ -164,7 +164,6 @@ class DeepUnet0(nn.Module):
                                n_blocks, en_out_channels)
         self.intermediate = Intermediate(self.encoder.out_channel // 2,
                                           self.encoder.out_channel, inter_layers, n_blocks)
-        self.tf = TimbreFilter(self.encoder.latent_channels)
         self.decoder = Decoder(self.encoder.out_channel, en_de_layers, kernel_size, n_blocks)
 
     def forward(self, x):

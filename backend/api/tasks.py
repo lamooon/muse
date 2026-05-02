@@ -388,25 +388,23 @@ def transcribe_stem(stem_path: str, stem_name: str, output_dir: str, device='cpu
                 result["method"] = "rmvpe"
                 return result
             else:
-                print(f"[RMVPE] ⚠ No notes detected")
+                print(f"[RMVPE] ⚠ No notes detected — skipping vocals (no fallback)")
+                print(f"{'=' * 60}\n")
+                result["method"] = "skipped"
+                result["error"] = "rmvpe: no notes detected"
+                return result
         except Exception as e:
             print(f"[RMVPE] ✗ Failed: {e}")
             traceback.print_exc()
+            print(f"[RMVPE] ⚠ Skipping vocals (no fallback)")
+            print(f"{'=' * 60}\n")
+            result["method"] = "skipped"
             result["error"] = f"rmvpe: {str(e)}"
+            return result
 
-    # Vocals fallback: Basic Pitch
-    if stem_name == "vocals" and HAS_BASIC_PITCH:
-        try:
-            midi_result = transcribe_with_basic_pitch(stem_path, output_dir, stem_name)
-            if midi_result and os.path.exists(midi_result):
-                result["midi"] = midi_result
-                result["method"] = "basic_pitch"
-                return result
-        except Exception as e:
-            print(f"BasicPitch vocal failed: {e}")
-            result["error"] = f"basic_pitch: {str(e)}"
-
-    # Try custom model first (bass, drums, chords)
+    # Custom model (bass, drums, chords). No BasicPitch fallback —
+    # if the production model has no weights or detects nothing, the stem
+    # is skipped entirely.
     if HAS_CUSTOM_MODELS:
         try:
             midi_result = transcribe_with_custom_model(
@@ -426,22 +424,10 @@ def transcribe_stem(stem_path: str, stem_name: str, output_dir: str, device='cpu
             print(f"Custom model failed: {e}")
             result["error"] = f"custom_model: {str(e)}"
 
-    # Fallback to BasicPitch
-    if HAS_BASIC_PITCH:
-        try:
-            midi_result = transcribe_with_basic_pitch(stem_path, output_dir, stem_name)
-            if midi_result and os.path.exists(midi_result):
-                result["midi"] = midi_result
-                result["method"] = "basic_pitch"
-                return result
-        except Exception as e:
-            print(f"BasicPitch failed: {e}")
-            if result["error"]:
-                result["error"] += f"; basic_pitch: {str(e)}"
-            else:
-                result["error"] = f"basic_pitch: {str(e)}"
-
-    print(f"[Transcription] ✗ No method succeeded for {stem_name}")
+    print(f"[Transcription] ⚠ Skipping {stem_name} — production model produced no output (no fallback)")
+    result["method"] = "skipped"
+    if not result["error"]:
+        result["error"] = "production_model: no notes detected"
     return result
 
 
@@ -517,9 +503,12 @@ def midi_to_musicxml(midi_path, output_dir, stem_name, song_title=None, tempo_bp
             return round(val * 4) / 4
 
         for pm_inst in pm.instruments:
-            if pm_inst.is_drum:
+            if pm_inst.is_drum or stem_name == "drums":
                 # Delegate to _build_drum_part: PercussionChord for
                 # simultaneous hits, up/down voices, makeBeams.
+                # Stem-name fallback: corrected MIDI written without the
+                # is_drum flag still routes here so we don't render GM
+                # drum pitches as pitched Notes on a percussion clef.
                 from ml_models.prod.postprocess import _build_drum_part, DRUM_GM_MAP
                 from ml_models.prod.models.base import DrumHit
                 _GM_TO_CLASS = {v: k for k, v in DRUM_GM_MAP.items()}
@@ -534,6 +523,71 @@ def midi_to_musicxml(midi_path, output_dir, stem_name, song_title=None, tempo_bp
                 ]
                 drum_part = _build_drum_part(hits, bpm, song_title=song_title)
                 score.insert(0, drum_part)
+                continue
+
+            if stem_name in ("chords", "other"):
+                # Grand staff (RH treble + LH bass). Without this, chord
+                # tones — which span ~MIDI 48–72 — pile onto a single
+                # treble staff with ledger lines and overlapping noteheads
+                # that LilyPond renders as a wall of multi-dotted ties.
+                from collections import defaultdict
+                from music21 import chord as m21chord, layout
+                from ml_models.prod.postprocess import _enforce_full_bars
+
+                def _make_grand_part(clef_cls):
+                    p = stream.Part()
+                    p.partName = "Piano"
+                    p.partAbbreviation = ""
+                    inst = m21inst.Piano()
+                    inst.partAbbreviation = ""
+                    inst.instrumentAbbreviation = ""
+                    p.insert(0, inst)
+                    p.insert(0, clef_cls())
+                    p.insert(0, meter.TimeSignature("4/4"))
+                    p.insert(0, m21tempo.MetronomeMark(number=int(round(bpm))))
+                    return p
+
+                rh_part = _make_grand_part(clef.TrebleClef)
+                lh_part = _make_grand_part(clef.BassClef)
+
+                # Group notes by snapped onset cell so simultaneous chord
+                # tones render as a single Chord notehead instead of
+                # stacked overlapping notes.
+                groups: "defaultdict[float, list]" = defaultdict(list)
+                for n in pm_inst.notes:
+                    off = _snap_offset(n.start / sec_per_beat)
+                    groups[off].append(n)
+
+                for off in sorted(groups.keys()):
+                    ns = groups[off]
+                    rh_pitches = sorted({n.pitch for n in ns if n.pitch >= 60})
+                    lh_pitches = sorted({n.pitch for n in ns if n.pitch < 60})
+                    dur_sec = max((max(n.end - n.start, 0.05) for n in ns), default=0.5)
+                    dur_beats = _snap_ql(dur_sec / sec_per_beat)
+                    d = duration.Duration(quarterLength=dur_beats)
+                    if rh_pitches:
+                        ch = m21chord.Chord(rh_pitches)
+                        ch.duration = d
+                        rh_part.insert(off, ch)
+                    if lh_pitches:
+                        ch = m21chord.Chord(lh_pitches)
+                        ch.duration = d
+                        lh_part.insert(off, ch)
+
+                rh_part.makeMeasures(inPlace=True)
+                lh_part.makeMeasures(inPlace=True)
+                _enforce_full_bars(rh_part)
+                _enforce_full_bars(lh_part)
+                try:
+                    rh_part.makeBeams(inPlace=True)
+                    lh_part.makeBeams(inPlace=True)
+                except Exception:
+                    pass
+
+                sg = layout.StaffGroup([rh_part, lh_part], symbol="brace")
+                score.insert(0, rh_part)
+                score.insert(0, lh_part)
+                score.insert(0, sg)
                 continue
 
             part = stream.Part()
@@ -590,6 +644,8 @@ def midi_to_musicxml(midi_path, output_dir, stem_name, song_title=None, tempo_bp
                     part.insert(offset_beats, mn)
 
             part.makeMeasures(inPlace=True)
+            from ml_models.prod.postprocess import _enforce_full_bars
+            _enforce_full_bars(part)
             try:
                 part.makeBeams(inPlace=True)
             except Exception as beam_err:

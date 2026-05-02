@@ -24,6 +24,7 @@ _MIN_NOTE_DURATION = 0.08  # 80ms minimum (grace notes rare in singing)
 _ENERGY_THRESHOLD = 0.003  # RMS silence gate
 _MEDIAN_FILTER_WIN = 15  # 150ms window — smooths vibrato before segmentation
 _PITCH_CHANGE_SEMITONES = 2  # require >=2 semitone jump for new note (1 catches vibrato)
+_VOCAL_OCTAVE_SHIFT = 12  # demo: transpose vocal MIDI up one octave
 
 
 def _hz_to_midi(hz: np.ndarray) -> np.ndarray:
@@ -276,6 +277,7 @@ def _emit_note(notes, start_frame, end_frame, pitch_midi, midi_smoothed, frame_e
     if len(nonzero) == 0:
         return
     refined_pitch = int(np.round(np.median(nonzero)))
+    refined_pitch = max(0, min(127, refined_pitch + _VOCAL_OCTAVE_SHIFT))
 
     energy = float(frame_energy[start_frame:min(end_frame, len(frame_energy))].mean())
     velocity = int(min(127, max(1, energy * 500)))

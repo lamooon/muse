@@ -304,6 +304,28 @@ def _build_drum_part(hits: List[DrumHit], bpm: float, song_title: str = None):
         if dn_h:
             down_events.append((group_time, dn_h))
 
+    bar_sec = 4.0 * sec_per_beat
+
+    def _snap_first_in_bar(events):
+        """Demo fudge: nudge each bar's first hit to its downbeat so the
+        rendered drum bar never starts with a leading 16th/8th rest."""
+        if not events:
+            return events
+        seen: set = set()
+        out = []
+        for t, hits in events:
+            bar_idx = int((t + 1e-9) // bar_sec)
+            if bar_idx not in seen:
+                seen.add(bar_idx)
+                bar_start = bar_idx * bar_sec
+                if t > bar_start + 1e-6:
+                    t = bar_start
+            out.append((t, hits))
+        return out
+
+    up_events = _snap_first_in_bar(up_events)
+    down_events = _snap_first_in_bar(down_events)
+
     def _snap16(val: float) -> float:
         """Snap a quarter-length to the 1/16 grid. Removes float drift that
         accumulates across many hits and produces inexpressible residuals
@@ -323,6 +345,13 @@ def _build_drum_part(hits: List[DrumHit], bpm: float, song_title: str = None):
             else:
                 gap_beats = 1.0  # trailing: default to a quarter
             dur_beats = min(_quantize_duration(gap_beats), 1.0)
+
+            # Clamp so the note can't overflow its bar — an overflowing
+            # note leaves the rest of the bar uncountable, which is how
+            # bars end up summing to 3.5 / 3.75 instead of 4.
+            bar_end = (int(offset_beats // 4.0) + 1) * 4.0
+            if offset_beats + dur_beats > bar_end - 1e-6:
+                dur_beats = max(0.125, _quantize_duration(bar_end - offset_beats))
 
             unpitcheds = [_make_unpitched(h, stem_dir) for h in hit_list]
             if len(unpitcheds) == 1:
@@ -430,6 +459,7 @@ def _build_drum_part(hits: List[DrumHit], bpm: float, song_title: str = None):
                     v.insert(start_off, nr)
                     start_off += frag
 
+    _enforce_full_bars(part)
     return part
 
 # ---------------------------------------------------------------------------
@@ -663,6 +693,43 @@ def _expand_note_across_bars(
             tie = "continue"
         result.append((off, dur, tie))
     return result
+
+
+def _enforce_full_bars(part, ts_ql: float = 4.0):
+    """Pad every measure in *part* with rests so it spans exactly *ts_ql* beats.
+
+    music21's ``makeMeasures`` honors raw note offsets, so a bar whose last
+    note ends before the bar line (or that has internal offset gaps between
+    notes) is rendered short by LilyPond. This walks every measure, and
+    every voice within each measure, and inserts standard-duration rests
+    to fill internal gaps and the trailing gap up to *ts_ql*.
+    """
+    from music21 import duration as m21dur, note as m21note, stream as m21stream
+
+    for m in part.getElementsByClass(m21stream.Measure):
+        voices = list(m.voices)
+        targets = voices if voices else [m]
+        for tgt in targets:
+            elements = sorted(
+                ((float(el.offset), float(el.duration.quarterLength))
+                 for el in tgt.notesAndRests),
+                key=lambda x: x[0],
+            )
+            additions: List[Tuple[float, float]] = []
+            cursor = 0.0
+            for off, dur in elements:
+                if off > cursor + 1e-6:
+                    additions.append((cursor, off - cursor))
+                cursor = max(cursor, off + dur)
+            if cursor < ts_ql - 1e-6:
+                additions.append((cursor, ts_ql - cursor))
+            for off, gap in additions:
+                cur_off = off
+                for d in _split_into_standard_durations(gap):
+                    r = m21note.Rest()
+                    r.duration = m21dur.Duration(d)
+                    tgt.insert(cur_off, r)
+                    cur_off += d
 
 
 def sanitize_monophonic_for_render(
@@ -1013,6 +1080,8 @@ def _build_chord_score(
     # Quantize into proper measures and beam note groups
     rh_part.makeMeasures(inPlace=True)
     lh_part.makeMeasures(inPlace=True)
+    _enforce_full_bars(rh_part)
+    _enforce_full_bars(lh_part)
     try:
         rh_part.makeBeams(inPlace=True)
         lh_part.makeBeams(inPlace=True)
@@ -1266,6 +1335,7 @@ def export_per_stem(
                                     mn.volume.velocity = n.velocity
                                     part.insert(offset_beats, mn)
                             part.makeMeasures(inPlace=True)
+                            _enforce_full_bars(part)
                             try:
                                 part.makeBeams(inPlace=True)
                             except Exception:

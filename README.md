@@ -4,10 +4,6 @@ Drop an audio file, get sheet music.
 
 Muse separates a song into vocals, bass, drums, and chords, transcribes each part, and gives you back MIDI, MusicXML, and a printable PDF score.
 
-## Download
-
-Get the latest installer from the [Releases page](https://github.com/lamooon/muse/releases/latest).
-
 ## Use
 
 1. Open Muse.
@@ -16,3 +12,8 @@ Get the latest installer from the [Releases page](https://github.com/lamooon/mus
 4. Browse the score, listen back to individual instruments, and download MIDI, MusicXML, or PDF from the export menu.
 
 **First launch is slow.** Muse downloads about 1.5 GB of model files the first time you open it. Later launches are instant.
+
+## Links to the report and the PPT
+
+[FYP Final PPT.pdf](https://github.com/user-attachments/files/35751442/FYP.Final.PPT.pdf)
+[FYP-Final-Report-FYP25054-2.pdf](https://github.com/user-attachments/files/35751402/FYP-Final-Report-FYP25054-2.pdf)

@@ -15,5 +15,5 @@ Muse separates a song into vocals, bass, drums, and chords, transcribes each par
 
 ## Links to the report and the PPT
 
-[FYP Final PPT.pdf](https://github.com/user-attachments/files/35751442/FYP.Final.PPT.pdf)
-[FYP-Final-Report-FYP25054-2.pdf](https://github.com/user-attachments/files/35751402/FYP-Final-Report-FYP25054-2.pdf)
+[Final PPT.pdf](https://github.com/user-attachments/files/35751442/FYP.Final.PPT.pdf)
+[Final Report.pdf](https://github.com/user-attachments/files/35751402/FYP-Final-Report-FYP25054-2.pdf)
